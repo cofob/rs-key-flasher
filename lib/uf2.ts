@@ -89,17 +89,19 @@ export function parseUf2(bytes: Uint8Array): Uf2Image {
 
   blocks.sort((a, b) => a.address - b.address);
   const segments: Uf2Segment[] = [];
-  for (const block of blocks) {
-    const previous = segments.at(-1);
-    if (previous && block.address < previous.address + previous.data.length) fail("overlapping flash blocks");
-    if (previous && block.address === previous.address + previous.data.length) {
-      const data = new Uint8Array(previous.data.length + block.data.length);
-      data.set(previous.data);
-      data.set(block.data, previous.data.length);
-      previous.data = data;
-    } else {
-      segments.push({ address: block.address, data: block.data });
+  // Allocate each run once. Repeatedly copying the prefix is quadratic on large firmware.
+  for (let first = 0; first < blocks.length;) {
+    const address = blocks[first].address;
+    let end = address;
+    let next = first;
+    while (next < blocks.length && blocks[next].address === end) {
+      end += blocks[next++].data.length;
     }
+    if (next < blocks.length && blocks[next].address < end) fail("overlapping flash blocks");
+    const data = new Uint8Array(end - address);
+    for (let i = first; i < next; i++) data.set(blocks[i].data, blocks[i].address - address);
+    segments.push({ address, data });
+    first = next;
   }
 
   const family = RP2_FAMILIES[familyId as Rp2FamilyId];
@@ -129,7 +131,7 @@ export function eraseRanges(image: Uf2Image): Array<{ address: number; size: num
 }
 
 export function contiguousUf2Data(image: Uf2Image): { address: number; data: Uint8Array } {
-  if (image.segments.length !== 1) fail("secure-boot sealing requires one contiguous flash image");
+  if (image.segments.length !== 1) fail("expected one contiguous flash image");
   return { address: image.segments[0].address, data: image.segments[0].data.slice() };
 }
 
