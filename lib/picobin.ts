@@ -1,4 +1,4 @@
-import { contiguousUf2Data, encodeUf2, parseUf2, type Uf2Image } from "./uf2";
+import { encodeUf2, parseUf2, type Uf2Image, type Uf2Segment } from "./uf2";
 import {
   signSecureBootDigest,
   verifySecureBootDigest,
@@ -30,6 +30,7 @@ interface ParsedItem {
 }
 
 interface ParsedBlock {
+  data: Uint8Array;
   address: number;
   offset: number;
   nextRelative: number;
@@ -116,6 +117,7 @@ function parseBlock(bytes: Uint8Array, storageAddress: number, address: number):
       return {
         address,
         offset,
+        data: bytes,
         nextRelative: readU32(bytes, cursor + 4),
         nextWordOffset: (cursor + 4 - offset) / 4,
         items,
@@ -145,7 +147,13 @@ function findFirstBlock(bytes: Uint8Array, storageAddress: number): ParsedBlock 
   fail("the image has no valid picobin metadata block");
 }
 
-function blockLoop(bytes: Uint8Array, storageAddress: number, first: ParsedBlock): ParsedBlock[] {
+function segmentAt(image: Uf2Image, address: number): Uf2Segment {
+  const segment = image.segments.find((part) => address >= part.address && address < part.address + part.data.length);
+  if (!segment) fail(`address 0x${address.toString(16)} is outside the UF2 segments`);
+  return segment;
+}
+
+function blockLoop(image: Uf2Image, first: ParsedBlock): ParsedBlock[] {
   const blocks = [first];
   if (!first.nextRelative) return blocks;
   let address = (first.address + first.nextRelative) >>> 0;
@@ -154,7 +162,8 @@ function blockLoop(bytes: Uint8Array, storageAddress: number, first: ParsedBlock
     if (address === first.address) return blocks;
     if (seen.has(address)) fail("metadata block loop does not return to its first block");
     seen.add(address);
-    const block = parseBlock(bytes, storageAddress, address);
+    const segment = segmentAt(image, address);
+    const block = parseBlock(segment.data, segment.address, address);
     blocks.push(block);
     address = (block.address + block.nextRelative) >>> 0;
   }
@@ -235,8 +244,7 @@ function serializeBlock(items: ParsedItem[], address: number, nextRelative: numb
 }
 
 function hashInputForLoadMap(
-  bytes: Uint8Array,
-  storageAddress: number,
+  image: Uf2Image,
   loadMap: LoadMap,
 ): Uint8Array {
   const parts: Uint8Array[] = [];
@@ -245,11 +253,12 @@ function hashInputForLoadMap(
       parts.push(wordsToBytes([entry.size]));
       continue;
     }
-    const offset = entry.storageAddress - storageAddress;
-    if (offset < 0 || offset + entry.size > bytes.length) {
+    const segment = segmentAt(image, entry.storageAddress);
+    const offset = entry.storageAddress - segment.address;
+    if (offset + entry.size > segment.data.length) {
       fail(`load map range 0x${entry.storageAddress.toString(16)} is outside the UF2 image`);
     }
-    parts.push(bytes.slice(offset, offset + entry.size));
+    parts.push(segment.data.subarray(offset, offset + entry.size));
   }
   return concat(...parts);
 }
@@ -278,16 +287,14 @@ export async function sealUf2(
 
   const parsed = parseUf2(source);
   if (parsed.familyId !== RP2350_ARM_SECURE_FAMILY) fail("only RP2350 Arm Secure UF2 images can be sealed");
-  const contiguous = contiguousUf2Data(parsed);
-  if (contiguous.address !== 0x10000000 || contiguous.data.length % 256) {
-    fail("the RP2350 flash image must start at 0x10000000 and use 256-byte alignment");
-  }
-  const bytes = contiguous.data;
-  const newBlockAddress = (contiguous.address + bytes.length) >>> 0;
+  const start = parsed.segments[0];
+  const tail = parsed.segments.at(-1)!;
+  if (start.address !== 0x10000000) fail("the RP2350 flash image must start at 0x10000000");
+  const newBlockAddress = tail.address + tail.data.length;
   if (newBlockAddress >= FLASH_END) fail("there is no flash space for signed metadata");
 
-  const first = findFirstBlock(bytes, contiguous.address);
-  const blocks = blockLoop(bytes, contiguous.address, first);
+  const first = findFirstBlock(start.data, start.address);
+  const blocks = blockLoop(parsed, first);
   const last = blocks.at(-1)!;
   const sourceBlock = last.items.some((item) => item.type === ITEM_IMAGE_TYPE) ? last : first;
   let items = sourceBlock.items
@@ -316,44 +323,36 @@ export async function sealUf2(
 
   if (!items.some((item) => item.type === ITEM_ENTRY_POINT)) {
     if (!items.some((item) => item.type === ITEM_VECTOR_TABLE)) {
-      items.push(simpleItem(ITEM_VECTOR_TABLE, [(2 << 8) | ITEM_VECTOR_TABLE, contiguous.address]));
+      items.push(simpleItem(ITEM_VECTOR_TABLE, [(2 << 8) | ITEM_VECTOR_TABLE, start.address]));
     }
-    const stackPointer = readU32(bytes, 0);
-    const entryPoint = readU32(bytes, 4);
+    const stackPointer = readU32(start.data, 0);
+    const entryPoint = readU32(start.data, 4);
     items.push(simpleItem(ITEM_ENTRY_POINT, [(3 << 8) | ITEM_ENTRY_POINT, entryPoint, stackPointer]));
   }
 
   let loadMapItem = items.find((item) => item.type === ITEM_LOAD_MAP);
   if (!loadMapItem) {
-    const itemAddress = newBlockAddress + 4 + items.reduce((size, item) => size + item.words.length * 4, 0);
-    loadMapItem = simpleItem(ITEM_LOAD_MAP, [
-      0x01000406,
-      (contiguous.address - itemAddress) >>> 0,
-      contiguous.address,
-      bytes.length,
-    ]);
-    loadMapItem.address = itemAddress;
+    // One XIP entry per flash segment. Gaps have no defined bytes to hash or write.
+    // The item length is an 8-bit word count including one header and three words per entry.
+    if (1 + 3 * parsed.segments.length > 0xff) fail("too many segments for a picobin load map");
+    const entries = parsed.segments.map(({ address, data }) => ({
+      storageAddress: address, runtimeAddress: address, size: data.length,
+    }));
+    loadMapItem = simpleItem(ITEM_LOAD_MAP, encodeLoadMap({ absolute: false, entries }, newBlockAddress, 0));
+    loadMapItem.address = newBlockAddress;
     items.push(loadMapItem);
   }
 
   const linkOwner = first.nextRelative ? last : first;
-  writeU32(bytes, linkOwner.offset + linkOwner.nextWordOffset * 4, newBlockAddress - linkOwner.address);
+  writeU32(linkOwner.data, linkOwner.offset + linkOwner.nextWordOffset * 4, newBlockAddress - linkOwner.address);
   if (rollbackVersion !== undefined) {
     for (const block of blocks) {
       const firstItem = block.items[0];
-      if (firstItem && (firstItem.type & 0x7f) !== ITEM_PARTITION_TABLE) bytes[block.offset + 4] = 0x7e;
+      if (firstItem && (firstItem.type & 0x7f) !== ITEM_PARTITION_TABLE) block.data[block.offset + 4] = 0x7e;
     }
   }
 
-  const loadMap = decodeLoadMap(loadMapItem);
-  if (loadMapItem.address === 0) {
-    loadMapItem.address = newBlockAddress + 4 + items
-      .slice(0, items.indexOf(loadMapItem))
-      .reduce((size, item) => size + item.words.length * 4, 0);
-  }
-  const mappedData = sourceBlock.items.some((item) => item.type === ITEM_LOAD_MAP)
-    ? hashInputForLoadMap(bytes, contiguous.address, loadMap)
-    : bytes.slice();
+  const mappedData = hashInputForLoadMap(parsed, decodeLoadMap(loadMapItem));
 
   items.push(simpleItem(ITEM_HASH_DEF, [0x01000247, 0]));
   const nextRelative = (first.address - newBlockAddress) >>> 0;
@@ -368,15 +367,15 @@ export async function sealUf2(
 
   items.push(signatureItem(key.publicKey, signature));
   const finalBlock = serializeBlock(items, newBlockAddress, nextRelative);
-  const binarySize = Math.ceil((bytes.length + finalBlock.length) / 256) * 256;
-  if (contiguous.address + binarySize > FLASH_END) fail("signed metadata exceeds RP2350 flash address space");
-  const signedBinary = new Uint8Array(binarySize);
-  signedBinary.set(bytes);
-  signedBinary.set(finalBlock, bytes.length);
+  const paddedSize = Math.ceil(finalBlock.length / 256) * 256;
+  if (newBlockAddress + paddedSize > FLASH_END) fail("signed metadata exceeds RP2350 flash address space");
+  const signedTail = new Uint8Array(tail.data.length + paddedSize);
+  signedTail.set(tail.data);
+  signedTail.set(finalBlock, tail.data.length);
   const image: Uf2Image = {
     ...parsed,
-    segments: [{ address: contiguous.address, data: signedBinary }],
-    totalBytes: signedBinary.length,
+    segments: [...parsed.segments.slice(0, -1), { address: tail.address, data: signedTail }],
+    totalBytes: parsed.totalBytes + paddedSize,
   };
   return {
     bytes: encodeUf2(image),
