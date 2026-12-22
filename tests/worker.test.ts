@@ -216,8 +216,66 @@ describe("Worker cache", () => {
 
     expect(response.status).toBe(200);
     expect(manifest.stale).toBe(true);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
     expect(manifest.releases).toHaveLength(1);
     expect(manifest.releases[0]).not.toHaveProperty("antiRollbackEpoch");
+  });
+
+  it("keeps revalidated data fresh if a concurrent KV write fails", async () => {
+    const kv = new MemoryKv();
+    kv.values.set("releases:v2", JSON.stringify({ refreshedAt: 1, etag: "old", releases: [cachedRelease()] }));
+    vi.spyOn(kv, "put").mockRejectedValue(new Error("KV write limit"));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 304 })));
+    const response = await worker.fetch(
+      new Request("https://flasher.test/api/releases"), { GITHUB_CACHE: kv } as never, context(),
+    );
+    await expect(response.json()).resolves.toMatchObject({ stale: false, releases: [cachedRelease()] });
+  });
+
+  it("ignores an old stale edge entry and verifies only new immutable releases", async () => {
+    const kv = new MemoryKv();
+    kv.values.set("releases:v2", JSON.stringify({ refreshedAt: 1, releases: [cachedRelease()] }));
+    const edge = new MemoryEdgeCache();
+    vi.stubGlobal("caches", { default: edge });
+    const request = new Request("https://flasher.test/api/releases");
+    await edge.put(request, Response.json({ stale: true }, { headers: { "X-RS-Key-Cache": "KV-STALE" } }));
+    const prior = {
+      id: 100, tag_name: "v1.0.0", immutable: true,
+      assets: [{ ...asset, digest: `sha256:${asset.sha256}` }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([
+      { ...prior, id: 101, tag_name: "v1.1.0" }, prior,
+    ])));
+    vi.mocked(verifyReleaseAttestationServer).mockClear();
+    const response = await worker.fetch(request, { GITHUB_CACHE: kv } as never, context());
+    expect(verifyReleaseAttestationServer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 101 }), expect.anything(),
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      stale: false, releases: [{ id: 101 }, { id: 100, attestation: cachedRelease().attestation }],
+    });
+  });
+
+  it("verifies a tag missing from KV before mirroring a direct GitHub selection", async () => {
+    const kv = new MemoryKv();
+    kv.values.set("releases:v2", JSON.stringify({ refreshedAt: 1, releases: [] }));
+    const storage = { head: vi.fn(async () => null), put: vi.fn() };
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({
+      id: 100, tag_name: "v1.0.0", immutable: true,
+      assets: [{ ...asset, digest: `sha256:${asset.sha256}` }],
+    })).mockResolvedValueOnce(new Response("firmware", { headers: { "Content-Length": "8" } }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.mocked(verifyReleaseAttestationServer).mockClear();
+    const query = new URLSearchParams({ tag: "v1.0.0", name: asset.name, size: "8", sha256: asset.sha256 });
+    const response = await worker.fetch(
+      new Request(`https://flasher.test/api/assets/42?${query}`),
+      { GITHUB_CACHE: kv, RELEASE_ASSETS: storage, ASSET_PUBLIC_BASE_URL: "https://assets.test" } as never,
+      context(),
+    );
+    expect(response.status).toBe(307);
+    expect(fetcher.mock.calls[0][0]).toMatch(/releases\/tags\/v1.0.0$/);
+    expect(verifyReleaseAttestationServer).toHaveBeenCalledBefore(storage.put);
   });
 
   it("publishes anti-rollback metadata without the release body", async () => {

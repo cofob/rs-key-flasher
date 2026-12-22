@@ -1,3 +1,4 @@
+import { RS_KEY_REPOSITORY } from "./release-attestation";
 import type { FirmwareAsset } from "./releases";
 
 export function assetUrl(asset: FirmwareAsset, directGitHub = false): string {
@@ -10,8 +11,7 @@ export function assetUrl(asset: FirmwareAsset, directGitHub = false): string {
   }
   if (asset.source === "local") throw new Error("A local firmware file has no download URL.");
   if (directGitHub) {
-    return asset.downloadUrl
-      || `https://github.com/TheMaxMur/RS-Key/releases/download/${encodeURIComponent(asset.tag)}/${encodeURIComponent(asset.name)}`;
+    return `https://api.github.com/repos/${RS_KEY_REPOSITORY}/releases/assets/${asset.id}`;
   }
   const query = new URLSearchParams({
     tag: asset.tag,
@@ -37,7 +37,17 @@ export async function downloadAsset(
   onProgress: (value: number) => void = () => {},
   directGitHub = false,
 ): Promise<Uint8Array> {
-  const response = await fetch(assetUrl(asset, directGitHub));
+  let response: Response | undefined;
+  if (directGitHub && asset.source === "release") {
+    // GitHub's CDN can omit CORS headers after the REST API redirects.
+    const direct = await fetch(assetUrl(asset, true), {
+      headers: { Accept: "application/octet-stream" },
+    }).catch(() => undefined);
+    if (direct?.ok && direct.body && !direct.headers.get("Content-Type")?.includes("json")) {
+      response = direct;
+    }
+  }
+  response ??= await fetch(assetUrl(asset));
   if (!response.ok || !response.body) {
     const message = await response.json().catch(() => null) as { error?: string } | null;
     throw new Error(message?.error || `Firmware download failed with ${response.status}.`);
