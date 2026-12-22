@@ -205,7 +205,7 @@ export function Flasher() {
       remoteDescription="Choose a published build"
       assets={assets}
       remoteTrusted={releaseAttestation?.status === "verified"}
-      directGitHub={directGitHub}
+      directGitHub={directGitHub && !directFallback}
       officialReleases={verifiedOfficialReleases}
       officialComparisonReady={officialComparisonReady}
       officialComparisonFailed={officialComparisonFailed}
@@ -213,7 +213,7 @@ export function Flasher() {
         {releaseError && <Alert tone="danger" title="Releases are unavailable">{releaseError}</Alert>}
         {directFallback && (
           <Alert tone="warning" title="Using the Direct GitHub API">
-            The flasher API returned cached release data. Current release data was loaded directly from GitHub.
+            GitHub supplied current release data. Firmware downloads still use the flasher API.
           </Alert>
         )}
         {manifest?.stale && (
@@ -238,7 +238,7 @@ export function Flasher() {
         <Switch
           className="api-source-switch"
           label="Direct GitHub API"
-          checked={directGitHub}
+          checked={directGitHub && !directFallback}
           onChange={(event) => changeApiSource(event.target.checked)}
         />
       )}

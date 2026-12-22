@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assetUrl, downloadAsset } from "../lib/assets";
+import { assetUrl, downloadAsset, downloadVerifiedAsset, sha256Hex } from "../lib/assets";
 import type { FirmwareAsset } from "../lib/releases";
 
 const asset: FirmwareAsset = {
@@ -21,11 +21,23 @@ describe("firmware asset URL", () => {
     expect(url).toContain("sha256=");
   });
 
-  it("uses the GitHub asset URL in direct mode", () => {
-    expect(assetUrl({ ...asset, downloadUrl: "https://example.test/firmware.uf2" }, true))
-      .toBe("https://example.test/firmware.uf2");
-    expect(assetUrl(asset, true))
-      .toBe("https://github.com/TheMaxMur/RS-Key/releases/download/v1.0.0/rs-key-v1.0.0-fips-pqc.uf2");
+  it("requests binary data from the GitHub REST API in direct mode", async () => {
+    const bytes = new Uint8Array(asset.size);
+    const fetcher = vi.fn(async () => new Response(bytes));
+    vi.stubGlobal("fetch", fetcher);
+    await downloadVerifiedAsset({ ...asset, sha256: await sha256Hex(bytes) }, undefined, true);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      "https://api.github.com/repos/TheMaxMur/RS-Key/releases/assets/42",
+      { headers: { Accept: "application/octet-stream" } },
+    );
+  });
+
+  it("falls back to the proxy after a CORS failure and still checks the digest", async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response(new Uint8Array(asset.size)));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(downloadVerifiedAsset(asset, undefined, true)).rejects.toThrow("SHA-256");
+    expect(fetcher).toHaveBeenNthCalledWith(2, assetUrl(asset));
   });
 
   it("rejects an archive before decompression when its SHA-256 is wrong", async () => {

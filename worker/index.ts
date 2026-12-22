@@ -163,7 +163,36 @@ async function readCachedReleases(env: Env): Promise<CachedReleases | null> {
 }
 
 async function writeCachedReleases(env: Env, value: CachedReleases): Promise<void> {
-  await env.GITHUB_CACHE?.put(RELEASES_KEY, JSON.stringify(value));
+  try {
+    await env.GITHUB_CACHE?.put(RELEASES_KEY, JSON.stringify(value));
+  } catch (error) {
+    // Concurrent refreshes can exceed the KV write limit for this key.
+    console.warn("Could not persist the release manifest", error);
+  }
+}
+
+async function verifyReleases(candidates: Release[], env: Env, previous: Release[] = []): Promise<Release[]> {
+  // A new release changes the list ETag. Keep verified immutable assets from earlier releases.
+  const releases = candidates.map((release) => {
+    const prior = previous.find((item) => item.id === release.id);
+    if (!release.immutable || !prior?.immutable || !prior.attestation || prior.tag !== release.tag ||
+        prior.assets.length !== release.assets.length) return release;
+    const unchanged = release.assets.every((asset, index) => {
+      const old = prior.assets[index];
+      return old.id === asset.id && old.name === asset.name && old.size === asset.size && old.sha256 === asset.sha256;
+    });
+    return unchanged ? { ...release, attestation: prior.attestation } : release;
+  });
+  const pending = releases.filter((release) => !release.attestation);
+  if (pending.length) {
+    const attestations = await fetchReleaseAttestations(pending, githubHeaders(env));
+    await Promise.all(pending.map(async (release, index) => {
+      const attestation = attestations[index];
+      await verifyReleaseAttestationServer(release, attestation);
+      release.attestation = attestation;
+    }));
+  }
+  return releases;
 }
 
 async function getReleases(env: Env, force = false): Promise<{ value: CachedReleases; stale: boolean; source: string }> {
@@ -186,12 +215,7 @@ async function getReleases(env: Env, force = false): Promise<{ value: CachedRele
 
     const candidates = sanitizeReleases(await response.json() as GitHubRelease[]);
     if (!candidates.length) throw new Error("GitHub returned no release.");
-    const attestations = await fetchReleaseAttestations(candidates, githubHeaders(env));
-    const releases = await Promise.all(candidates.map(async (release, index): Promise<Release> => {
-      const attestation = attestations[index];
-      await verifyReleaseAttestationServer(release, attestation);
-      return { ...release, attestation };
-    }));
+    const releases = await verifyReleases(candidates, env, cached?.releases);
     const value: CachedReleases = {
       etag: response.headers.get("ETag") || undefined,
       refreshedAt: now,
@@ -201,6 +225,7 @@ async function getReleases(env: Env, force = false): Promise<{ value: CachedRele
     return { value, stale: false, source: env.GITHUB_CACHE ? "GITHUB" : "DIRECT" };
   } catch (error) {
     if (!cached) throw error;
+    console.warn("Release refresh failed, serving the last verified manifest", error);
     const value = { ...cached, retryAfter: now + RETRY_DELAY };
     await writeCachedReleases(env, value);
     return { value, stale: true, source: "KV-STALE" };
@@ -280,10 +305,19 @@ async function serveAsset(request: Request, env: Env, assetId: number): Promise<
   }
 
   try {
-    let manifest = await readCachedReleases(env);
-    if (!manifest) manifest = (await getReleases(env)).value;
-    if (!findAsset(manifest.releases, assetId, tag, name, size, sha256)) {
-      return json({ error: "Asset is not present in the cached RS-Key release manifest." }, { status: 404 });
+    const manifest = await readCachedReleases(env);
+    let releases = manifest?.releases ?? [];
+    // A direct GitHub catalog may include a new tag before the next KV refresh.
+    if (!releases.some((release) => release.tag === tag)) {
+      const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/releases/tags/${tag}`, {
+        headers: githubHeaders(env),
+      });
+      if (response.status === 404) return json({ error: "Unknown release tag." }, { status: 404 });
+      if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+      releases = await verifyReleases(sanitizeReleases([await response.json() as GitHubRelease]), env);
+    }
+    if (!findAsset(releases, assetId, tag, name, size, sha256)) {
+      return json({ error: "Asset is not present in the verified RS-Key release." }, { status: 404 });
     }
 
     const origin = await fetchAsset(tag, name, size);
@@ -405,14 +439,14 @@ const worker = {
     if (request.method === "GET" && url.pathname === "/api/releases") {
       const edgeKey = releasesCacheKey(request);
       const edgeCached = await defaultEdgeCache()?.match(edgeKey);
-      if (edgeCached) return edgeHit(edgeCached);
+      if (edgeCached && edgeCached.headers.get("X-RS-Key-Cache") !== "KV-STALE") return edgeHit(edgeCached);
       try {
         const result = await getReleases(env);
         const response = json(publicManifest(result), {
           headers: {
             "Cache-Tag": "rs-key-releases",
-            "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
-            "Cloudflare-CDN-Cache-Control": "public, max-age=300, stale-while-revalidate=3600",
+            "Cache-Control": result.stale ? "no-store" : "public, max-age=60, s-maxage=300",
+            "Cloudflare-CDN-Cache-Control": result.stale ? "no-store" : "public, max-age=300",
             "X-RS-Key-Cache": result.source,
           },
         });
