@@ -6,6 +6,7 @@ const documentedPaths = [
   "/api/assets/{assetId}",
   "/api/previews",
   "/api/previews/{buildId}",
+  "/api/previews/{buildId}/archive",
   "/api/preview-assets/{assetId}",
   "/api/preview-archives/{buildId}",
   "/api/storage/releases",
@@ -19,6 +20,7 @@ describe("OpenAPI documentation", () => {
     for (const path of documentedPaths) expect(specification).toContain(`  ${path}:`);
     expect(specification).toContain('"307": { $ref: "#/components/responses/AssetRedirect" }');
     expect(specification).toContain("https://rskey-assets.cofob.dev/");
+    expect(specification).toContain("serverVerification:");
     expect(specification).toContain("AntiRollbackEpochRecommendation:");
     expect(specification).toContain('antiRollbackEpoch: { $ref: "#/components/schemas/AntiRollbackEpochRecommendation" }');
   });

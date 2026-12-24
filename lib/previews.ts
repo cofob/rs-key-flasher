@@ -55,6 +55,12 @@ export interface PreviewUploadMetadata {
   assets: PreviewAssetMetadata[];
 }
 
+/** Upload of one complete tar.zst archive instead of 20 separate files. */
+export interface PreviewArchiveUploadMetadata extends Omit<PreviewUploadMetadata, "schemaVersion"> {
+  schemaVersion: 2;
+  archive: { size: number; sha256: string };
+}
+
 export interface PreviewAsset extends PreviewAssetMetadata {
   id: number;
   buildId: string;

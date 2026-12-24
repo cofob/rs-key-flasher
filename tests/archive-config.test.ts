@@ -1,12 +1,38 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { CLEANUP_PREVIEWS_CRON, MIRROR_ASSETS_CRON, REFRESH_RELEASES_CRON } from "../worker/app";
+
+const readConfig = async (name: string) => {
+  const source = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
+  return JSON.parse(source.replace(/^\s*\/\/.*$/gm, "")) as Record<string, unknown> & {
+    triggers?: { crons: string[] };
+    vars?: Record<string, string>;
+  };
+};
+
+describe("Workers Free configuration", () => {
+  it.each(["wrangler.jsonc", "wrangler.api.jsonc", "wrangler.frontend.jsonc"])("%s has no paid features", async (name) => {
+    const configuration = await readConfig(name);
+    for (const key of ["containers", "durable_objects", "queues", "limits"]) expect(configuration).not.toHaveProperty(key);
+  });
+
+  it("does not verify signatures in the Workers Free layout", async () => {
+    expect((await readConfig("wrangler.jsonc")).vars?.RELEASE_ATTESTATION_MODE).toBe("claims");
+  });
+
+  it.each(["wrangler.jsonc", "wrangler.api.jsonc"])("%s has a trigger for each scheduled job", async (name) => {
+    expect((await readConfig(name)).triggers?.crons)
+      .toEqual([REFRESH_RELEASES_CRON, MIRROR_ASSETS_CRON, CLEANUP_PREVIEWS_CRON]);
+  });
+
+  it("serves the frontend without Worker code", async () => {
+    expect(await readConfig("wrangler.frontend.jsonc")).not.toHaveProperty("main");
+  });
+});
 
 describe("preview archive Cloudflare configuration", () => {
   it("uses one Queue consumer with retries, a DLQ, and one basic Container", async () => {
-    const configuration = JSON.parse(await readFile(
-      new URL("../wrangler.jsonc", import.meta.url),
-      "utf8",
-    )) as {
+    const configuration = await readConfig("wrangler.archiver.jsonc") as unknown as {
       queues: {
         producers: unknown[];
         consumers: unknown[];

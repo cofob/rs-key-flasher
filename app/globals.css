@@ -306,3 +306,7 @@ body {
     padding-block: var(--cf-space-8);
   }
 }
+
+.old-domain-notice {
+  padding-block-start: var(--cf-space-4);
+}

@@ -1,79 +1,40 @@
 {
+  // Complete service in one account: pages, API, and storage. It has no Workers Paid features.
+  // For the API and the pages in different accounts, see wrangler.api.jsonc and wrangler.frontend.jsonc.
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "rs-key-flasher",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-05-22",
   "compatibility_flags": ["nodejs_compat"],
-  "vars": {
-    "ASSET_PUBLIC_BASE_URL": "https://rskey-assets.cofob.dev",
-    "GITHUB_OIDC_AUDIENCE": "https://rskey.fob.wtf/api/previews",
-    "GITHUB_OIDC_REPOSITORY_ID": "1266469959",
-    "GITHUB_OIDC_WORKFLOW_REF": "TheMaxMur/RS-Key/.github/workflows/preview-publish.yml@refs/heads/main"
+  "assets": {
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*"]
   },
+  "vars": {
+    "ASSET_PUBLIC_BASE_URL": "https://assets.rskey.dev",
+    "GITHUB_OIDC_AUDIENCE": "https://flash.rskey.dev/api/previews",
+    "GITHUB_OIDC_REPOSITORY_ID": "1266469959",
+    "GITHUB_OIDC_WORKFLOW_REF": "TheMaxMur/RS-Key/.github/workflows/preview-publish.yml@refs/heads/main",
+    "RELEASE_ATTESTATION_MODE": "claims"
+  },
+  // Add the "id" and "database_id" of the target account before the first deploy. See README.md.
   "kv_namespaces": [
-    {
-      "binding": "GITHUB_CACHE",
-      "id": "7b290f10eeea4ad2a8653061a9b8c26c"
-    }
+    { "binding": "GITHUB_CACHE" }
   ],
   "r2_buckets": [
-    {
-      "binding": "RELEASE_ASSETS",
-      "bucket_name": "rs-key-flasher-release-assets"
-    }
+    { "binding": "RELEASE_ASSETS", "bucket_name": "rs-key-flasher-release-assets" }
   ],
   "d1_databases": [
     {
       "binding": "PREVIEWS",
       "database_name": "rs-key-flasher-previews",
-      "database_id": "3ee2211b-fa03-4efa-a101-152477e725ab",
       "migrations_dir": "migrations"
     }
   ],
-  "queues": {
-    "producers": [
-      {
-        "binding": "PREVIEW_TASKS",
-        "queue": "rs-key-preview-tasks"
-      }
-    ],
-    "consumers": [
-      {
-        "queue": "rs-key-preview-tasks",
-        "max_batch_size": 1,
-        "max_concurrency": 1,
-        "max_retries": 5,
-        "retry_delay": 60,
-        "dead_letter_queue": "rs-key-preview-tasks-dlq"
-      }
-    ]
-  },
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "PREVIEW_ARCHIVER",
-        "class_name": "PreviewArchiver"
-      }
-    ]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["PreviewArchiver"]
-    }
-  ],
-  "containers": [
-    {
-      "class_name": "PreviewArchiver",
-      "image": "./Dockerfile.preview-archiver",
-      "instance_type": "basic",
-      "max_instances": 1
-    }
-  ],
   "routes": [
-    { "pattern": "rskey.fob.wtf", "custom_domain": true }
+    { "pattern": "flash.rskey.dev", "custom_domain": true }
   ],
   "triggers": {
-    "crons": ["0 3 * * *"]
+    "crons": ["0 * * * *", "20 * * * *", "40 3 * * *"]
   }
 }

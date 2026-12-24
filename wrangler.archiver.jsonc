@@ -1,0 +1,55 @@
+{
+  // Optional and Workers Paid only. It compresses builds that were uploaded as individual files.
+  // Deploy it to the account that has the database and the bucket.
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rs-key-flasher-archiver",
+  "main": "./worker/archiver.ts",
+  "compatibility_date": "2026-05-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "r2_buckets": [
+    { "binding": "RELEASE_ASSETS", "bucket_name": "rs-key-flasher-release-assets" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "PREVIEWS",
+      "database_name": "rs-key-flasher-previews",
+      "database_id": "3ee2211b-fa03-4efa-a101-152477e725ab",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      { "binding": "PREVIEW_TASKS", "queue": "rs-key-preview-tasks" }
+    ],
+    "consumers": [
+      {
+        "queue": "rs-key-preview-tasks",
+        "max_batch_size": 1,
+        "max_concurrency": 1,
+        "max_retries": 5,
+        "retry_delay": 60,
+        "dead_letter_queue": "rs-key-preview-tasks-dlq"
+      }
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PREVIEW_ARCHIVER", "class_name": "PreviewArchiver" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PreviewArchiver"] }
+  ],
+  "containers": [
+    {
+      "class_name": "PreviewArchiver",
+      "image": "./Dockerfile.preview-archiver",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ],
+  "triggers": {
+    "crons": ["10 * * * *"]
+  }
+}

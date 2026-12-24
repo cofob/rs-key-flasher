@@ -8,13 +8,18 @@
   },
   "scripts": {
     "dev": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext dev",
-    "build": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext build",
+    "build": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext build && node scripts/check-export.mjs",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern .wrangler",
     "wasm:build": "./scripts/build-preview-wasm.sh",
-    "deploy": "npm run build && wrangler deploy"
+    "build:frontend": "node scripts/build-frontend.mjs",
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:api": "wrangler deploy -c wrangler.api.jsonc",
+    "deploy:api:with-pages": "npm run build && wrangler deploy -c wrangler.api.jsonc --assets dist/client --var PAGES_REDIRECT_ORIGIN:",
+    "deploy:frontend": "VITE_FLASHER_API_BASE=${VITE_FLASHER_API_BASE:-https://rskey.fob.wtf} npm run build:frontend && wrangler deploy -c wrangler.frontend.jsonc",
+    "deploy:archiver": "wrangler deploy -c wrangler.archiver.jsonc"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",

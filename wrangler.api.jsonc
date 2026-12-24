@@ -1,0 +1,42 @@
+{
+  // API and page redirect on the original account. wrangler.frontend.jsonc serves the pages.
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rs-key-flasher",
+  "main": "./worker/api.ts",
+  "compatibility_date": "2026-05-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "PAGES_REDIRECT_ORIGIN": "https://flash.rskey.dev",
+    "ASSET_PUBLIC_BASE_URL": "https://rskey-assets.cofob.dev",
+    "GITHUB_OIDC_AUDIENCE": "https://rskey.fob.wtf/api/previews",
+    "GITHUB_OIDC_REPOSITORY_ID": "1266469959",
+    "GITHUB_OIDC_WORKFLOW_REF": "TheMaxMur/RS-Key/.github/workflows/preview-publish.yml@refs/heads/main",
+    // This account uses Workers Paid. Change the value to "claims" before a change to Workers Free.
+    "RELEASE_ATTESTATION_MODE": "signature"
+  },
+  "kv_namespaces": [
+    { "binding": "GITHUB_CACHE", "id": "7b290f10eeea4ad2a8653061a9b8c26c" }
+  ],
+  "r2_buckets": [
+    { "binding": "RELEASE_ASSETS", "bucket_name": "rs-key-flasher-release-assets" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "PREVIEWS",
+      "database_name": "rs-key-flasher-previews",
+      "database_id": "3ee2211b-fa03-4efa-a101-152477e725ab",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // The container moved to the separate archiver Worker.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PreviewArchiver"] },
+    { "tag": "v2", "deleted_classes": ["PreviewArchiver"] }
+  ],
+  "routes": [
+    { "pattern": "rskey.fob.wtf", "custom_domain": true }
+  ],
+  "triggers": {
+    "crons": ["0 * * * *", "20 * * * *", "40 3 * * *"]
+  }
+}

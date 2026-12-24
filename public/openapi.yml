@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RS-Key Web Flasher API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Public API for verified RS-Key firmware releases, CI preview builds, and
     asset storage inventory. Firmware download endpoints validate their
@@ -23,7 +23,12 @@ paths:
     get:
       tags: [Releases]
       summary: List verified releases
-      description: Returns the cached GitHub release manifest after server-side attestation verification.
+      description: |
+        Returns the cached GitHub release manifest. The server always checks that each
+        attestation describes the release, its tag, and the SHA-256 of every asset.
+        serverVerification tells if the server also verified the keyless signature.
+        A client that needs this guarantee must verify the attestation itself.
+        The manifest is stale when the last successful refresh is more than 24 hours old.
       operationId: listReleases
       responses:
         "200":
@@ -167,7 +172,11 @@ paths:
       tags: [Previews]
       summary: Publish a CI preview build
       description: |
-        Accepts one metadata document and the complete set of 20 UF2 variants.
+        Send application/json to announce one tar.zst archive with all 20 UF2 variants,
+        then send the archive to the returned uploadUrl. The build is public only after
+        the archive is stored.
+        The multipart/form-data body with 20 separate files is still accepted, but it
+        can exceed the CPU limit of Workers Free.
         The bearer token must be a short-lived GitHub Actions OIDC token for the
         configured repository and workflow.
       operationId: uploadPreview
@@ -176,6 +185,8 @@ paths:
       requestBody:
         required: true
         content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PreviewArchiveUpload" }
           multipart/form-data:
             schema:
               type: object
@@ -238,6 +249,17 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PreviewBuild" }
+        "202":
+          description: The archive upload can start.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, uploadUrl]
+                properties:
+                  id: { type: string, example: "123:2" }
+                  status: { type: string, const: uploading }
+                  uploadUrl: { type: string, format: uri }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409":
@@ -269,6 +291,50 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PreviewBuild" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StorageUnavailable" }
+
+  /api/previews/{buildId}/archive:
+    put:
+      tags: [Previews]
+      summary: Upload the archive of an announced preview build
+      description: |
+        The body must be a USTAR archive with the 20 UF2 files, compressed with Zstandard.
+        Its size and SHA-256 must match the announced values. The server does not
+        decompress it. Clients verify each firmware file after extraction.
+      operationId: uploadPreviewArchive
+      security:
+        - githubOidc: []
+      parameters:
+        - name: buildId
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[0-9]+:[0-9]+$" }
+          example: "123:2"
+      requestBody:
+        required: true
+        content:
+          application/zstd:
+            schema: { $ref: "#/components/schemas/BinaryAsset" }
+      responses:
+        "200":
+          description: The build was already published.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PreviewBuild" }
+        "201":
+          description: The archive is stored and the build is public.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PreviewBuild" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The build does not expect an archive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
         "503": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/preview-assets/{assetId}:
@@ -515,6 +581,10 @@ components:
           type: array
           items: { $ref: "#/components/schemas/ReleaseAsset" }
         attestation: { $ref: "#/components/schemas/ReleaseAttestation" }
+        serverVerification:
+          type: string
+          enum: [signature, claims]
+          description: The attestation check that the server completed. "claims" does not include the signature.
     ReleaseManifest:
       type: object
       required: [refreshedAt, stale, releases]
@@ -583,6 +653,43 @@ components:
       required: [format]
       properties:
         format: { type: string, const: individual }
+    PreviewArchiveUpload:
+      type: object
+      required: [schemaVersion, repository, repositoryId, event, runId, runAttempt, runUrl, commitSha, branch, actor, sourceRepository, createdAt, pullRequests, assets, archive]
+      properties:
+        schemaVersion: { type: integer, const: 2 }
+        repository: { type: string }
+        repositoryId: { type: integer }
+        event: { type: string, enum: [pull_request, push] }
+        runId: { type: integer }
+        runAttempt: { type: integer }
+        runUrl: { type: string, format: uri }
+        commitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        branch: { type: string }
+        actor: { type: string }
+        sourceRepository: { type: string }
+        createdAt: { type: string, format: date-time }
+        pullRequests:
+          type: array
+          items: { $ref: "#/components/schemas/PullRequest" }
+        assets:
+          type: array
+          minItems: 20
+          maxItems: 20
+          items:
+            type: object
+            required: [variant, filename, size, sha256]
+            properties:
+              variant: { type: string }
+              filename: { type: string }
+              size: { type: integer }
+              sha256: { $ref: "#/components/schemas/Sha256" }
+        archive:
+          type: object
+          required: [size, sha256]
+          properties:
+            size: { type: integer, minimum: 1, maximum: 100663296 }
+            sha256: { $ref: "#/components/schemas/Sha256" }
     PreviewArchiveStorage:
       type: object
       required: [format, filename, size, uncompressedSize, sha256, archivedAt, downloadUrl]

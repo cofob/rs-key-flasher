@@ -3,6 +3,7 @@ import {
   previewAssetFilename,
   type PreviewAsset,
   type PreviewArchiveStorage,
+  type PreviewArchiveUploadMetadata,
   type PreviewBuild,
   type PreviewBuildSummary,
   type PreviewKind,
@@ -12,12 +13,15 @@ import {
 import {
   githubOidcTrustFromEnv,
   type GitHubOidcEnv,
+  type GitHubOidcTrust,
   verifyGitHubOidcToken,
 } from "./github-oidc";
 import { assetRedirect, listStorageObjects, parseStorageListQuery, publicAssetUrl } from "./storage";
 
 const MAX_ASSET_SIZE = 32 * 1024 * 1024;
 const MAX_UPLOAD_SIZE = 96 * 1024 * 1024;
+const MAX_METADATA_SIZE = 1024 * 1024;
+const MAX_DUE_CLEANUPS = 25;
 const RETENTION_SECONDS = 365 * 24 * 60 * 60;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
@@ -199,7 +203,25 @@ export function parsePreviewMetadata(value: unknown): PreviewUploadMetadata {
   };
 }
 
-function canonicalMetadata(metadata: PreviewUploadMetadata): string {
+export function parsePreviewArchiveMetadata(value: unknown): PreviewArchiveUploadMetadata {
+  if (!isRecord(value) || value.schemaVersion !== 2 || !isRecord(value.archive)) {
+    throw new Error("Invalid preview metadata.");
+  }
+  const { size, sha256 } = value.archive;
+  if (!Number.isSafeInteger(size) || Number(size) <= 0 || Number(size) > MAX_UPLOAD_SIZE ||
+      typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256)) {
+    throw new Error("Invalid preview archive metadata.");
+  }
+  return {
+    ...parsePreviewMetadata({ ...value, schemaVersion: 1 }),
+    schemaVersion: 2,
+    archive: { size: Number(size), sha256: sha256.toLowerCase() },
+  };
+}
+
+type AnyUploadMetadata = PreviewUploadMetadata | PreviewArchiveUploadMetadata;
+
+function canonicalMetadata(metadata: AnyUploadMetadata): string {
   return JSON.stringify({
     ...metadata,
     pullRequests: [...metadata.pullRequests].sort((a, b) => a.number - b.number),
@@ -207,8 +229,27 @@ function canonicalMetadata(metadata: PreviewUploadMetadata): string {
   });
 }
 
+/** Compares the build itself. The same firmware can arrive as separate files or in a different archive. */
+function describesSameBuild(storedJson: string, metadata: AnyUploadMetadata): boolean {
+  const comparable = (json: string) => {
+    const value = JSON.parse(json) as Record<string, unknown>;
+    delete value.schemaVersion;
+    delete value.archive;
+    return JSON.stringify(value);
+  };
+  return comparable(storedJson) === comparable(canonicalMetadata(metadata));
+}
+
+function hashBytes(hex: string): ArrayBuffer {
+  return Uint8Array.from(hex.match(/../g) || [], (value) => Number.parseInt(value, 16)).buffer;
+}
+
 function previewStorageKey(metadata: PreviewUploadMetadata, variant: string, sha256: string): string {
   return `previews/${metadata.runId}/${metadata.runAttempt}/${sha256}-${variant}.uf2`;
+}
+
+export function previewArchiveStorageKey(runId: number, runAttempt: number, sha256: string): string {
+  return `previews/${runId}/${runAttempt}/${sha256}-previews.tar.zst`;
 }
 
 function toPullRequest(row: PullRequestRow): PreviewPullRequest {
@@ -417,14 +458,151 @@ export async function enqueuePreviewArchive(env: PreviewEnv, buildId: string): P
   await sendPreviewTask(env, { schemaVersion: 1, type: "archive-preview", buildId });
 }
 
-async function uploadPreview(request: Request, env: PreviewEnv): Promise<Response> {
+async function authorizeUpload(request: Request, env: PreviewEnv): Promise<GitHubOidcTrust | Response> {
   const trust = githubOidcTrustFromEnv(env);
   if (!trust) return invalid("Preview OIDC trust is not configured.", 503);
   const authorization = request.headers.get("Authorization");
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
-  if (!token || !await verifyGitHubOidcToken(token, trust)) {
-    return invalid("Unauthorized.", 401);
+  if (!token || !await verifyGitHubOidcToken(token, trust)) return invalid("Unauthorized.", 401);
+  return trust;
+}
+
+/** Records an upload that is not complete. Returns the build ID, or a response when no upload is necessary. */
+async function beginUpload(
+  database: D1Database,
+  metadata: AnyUploadMetadata,
+  storageKey: (asset: PreviewUploadMetadata["assets"][number]) => string | null,
+  apiOrigin: string,
+): Promise<string | Response> {
+  const buildId = `${metadata.runId}:${metadata.runAttempt}`;
+  const canonical = canonicalMetadata(metadata);
+  const existing = await database.prepare("SELECT * FROM preview_builds WHERE id = ?").bind(buildId).first<BuildRow>();
+  if (existing && !describesSameBuild(existing.metadata_json, metadata)) {
+    return invalid("This workflow run already has different metadata.", 409);
   }
+  if (existing?.status === "ready") return json(await getBuild(database, buildId, false, apiOrigin), { status: 200 });
+
+  const expiresAt = Math.floor(Date.now() / 1000) + RETENTION_SECONDS;
+  const statements: D1PreparedStatement[] = [];
+  if (existing) {
+    if (existing.status === "failed") {
+      statements.push(database.prepare("DELETE FROM preview_assets WHERE build_id = ?").bind(buildId));
+      statements.push(database.prepare("DELETE FROM preview_build_prs WHERE build_id = ?").bind(buildId));
+    }
+    statements.push(database.prepare(`
+      UPDATE preview_builds SET status = 'uploading', error = NULL, expires_at = ?, metadata_json = ? WHERE id = ?
+    `).bind(expiresAt, canonical, buildId));
+  } else {
+    statements.push(database.prepare(`
+      INSERT INTO preview_builds
+        (id, run_id, run_attempt, event, status, commit_sha, branch, actor, run_url, repository,
+         source_repository, metadata_json, created_at, published_at, expires_at)
+      VALUES (?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    `).bind(
+      buildId, metadata.runId, metadata.runAttempt, metadata.event, metadata.commitSha, metadata.branch,
+      metadata.actor, metadata.runUrl, metadata.repository, metadata.sourceRepository, canonical,
+      Math.floor(new Date(metadata.createdAt).getTime() / 1000), expiresAt,
+    ));
+  }
+  for (const pullRequest of metadata.pullRequests) {
+    statements.push(database.prepare(`
+      INSERT INTO preview_build_prs (build_id, pr_number, title, url, base_branch) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (build_id, pr_number) DO UPDATE SET
+        title = excluded.title, url = excluded.url, base_branch = excluded.base_branch
+    `).bind(buildId, pullRequest.number, pullRequest.title, pullRequest.url, pullRequest.baseBranch));
+  }
+  for (const asset of metadata.assets) {
+    statements.push(database.prepare(`
+      INSERT INTO preview_assets (build_id, variant, filename, size, sha256, r2_key) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (build_id, variant) DO UPDATE SET
+        filename = excluded.filename, size = excluded.size, sha256 = excluded.sha256, r2_key = excluded.r2_key
+    `).bind(buildId, asset.variant, asset.filename, asset.size, asset.sha256, storageKey(asset)));
+  }
+  await database.batch(statements);
+  return buildId;
+}
+
+async function startArchiveUpload(request: Request, env: PreviewEnv): Promise<Response> {
+  const trust = await authorizeUpload(request, env);
+  if (trust instanceof Response) return trust;
+  if (!env.PREVIEWS || !env.RELEASE_ASSETS) return invalid("Preview storage is not configured.", 503);
+
+  let metadata: PreviewArchiveUploadMetadata;
+  try {
+    if (Number(request.headers.get("Content-Length")) > MAX_METADATA_SIZE) throw new Error("The preview metadata is too large.");
+    metadata = parsePreviewArchiveMetadata(await request.json());
+  } catch (error) {
+    return invalid(error instanceof Error ? error.message : "Invalid preview upload.");
+  }
+  if (String(metadata.repositoryId) !== trust.repositoryId) {
+    return invalid("Preview metadata does not match the authenticated repository.");
+  }
+  const origin = new URL(request.url).origin;
+  const buildId = await beginUpload(env.PREVIEWS, metadata, () => null, origin);
+  if (buildId instanceof Response) return buildId;
+  return json({
+    id: buildId,
+    status: "uploading",
+    uploadUrl: `${origin}/api/previews/${encodeURIComponent(buildId)}/archive`,
+  }, { status: 202 });
+}
+
+async function finishArchiveUpload(request: Request, env: PreviewEnv, buildId: string): Promise<Response> {
+  const trust = await authorizeUpload(request, env);
+  if (trust instanceof Response) return trust;
+  if (!env.PREVIEWS || !env.RELEASE_ASSETS) return invalid("Preview storage is not configured.", 503);
+  const origin = new URL(request.url).origin;
+  const build = await env.PREVIEWS.prepare("SELECT * FROM preview_builds WHERE id = ?").bind(buildId).first<BuildRow>();
+  if (!build) return invalid("Preview build not found.", 404);
+  if (build.status === "ready") return json(await getBuild(env.PREVIEWS, buildId, false, origin), { status: 200 });
+
+  const metadata = JSON.parse(build.metadata_json) as AnyUploadMetadata;
+  if (build.status !== "uploading" || metadata.schemaVersion !== 2) {
+    return invalid("This preview build does not expect an archive.", 409);
+  }
+  const { size, sha256 } = metadata.archive;
+  if (!request.body || Number(request.headers.get("Content-Length")) !== size) {
+    return invalid("The archive size does not match its metadata.");
+  }
+
+  const filename = `preview-${metadata.runId}-${metadata.runAttempt}.tar.zst`;
+  const key = previewArchiveStorageKey(metadata.runId, metadata.runAttempt, sha256);
+  try {
+    // Storage rejects the stream when its SHA-256 is wrong. The build stays in "uploading", so the publisher can retry.
+    await env.RELEASE_ASSETS.put(key, request.body, {
+      sha256: hashBytes(sha256),
+      httpMetadata: {
+        contentType: "application/zstd",
+        contentDisposition: `attachment; filename="${filename}"`,
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+      customMetadata: { buildId, filename, sha256, format: "tar.zst" },
+    });
+    const now = Math.floor(Date.now() / 1000);
+    await env.PREVIEWS.batch([
+      // This build never had individual objects, so their cleanup is already complete.
+      env.PREVIEWS.prepare(`
+        INSERT INTO preview_archives
+          (build_id, filename, size, uncompressed_size, sha256, r2_key, archived_at, legacy_delete_after, legacy_deleted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (build_id) DO NOTHING
+      `).bind(
+        buildId, filename, size, metadata.assets.reduce((sum, asset) => sum + asset.size, 0), sha256, key, now, now, now,
+      ),
+      env.PREVIEWS.prepare(`
+        UPDATE preview_builds SET status = 'ready', published_at = ?, error = NULL WHERE id = ? AND status = 'uploading'
+      `).bind(now, buildId),
+    ]);
+  } catch (error) {
+    console.error(`Could not store the archive of preview build ${buildId}`, error);
+    return invalid("Preview storage failed.", 502);
+  }
+  return json(await getBuild(env.PREVIEWS, buildId, false, origin), { status: 201 });
+}
+
+async function uploadPreview(request: Request, env: PreviewEnv): Promise<Response> {
+  const trust = await authorizeUpload(request, env);
+  if (trust instanceof Response) return trust;
   if (!env.PREVIEWS || !env.RELEASE_ASSETS) return invalid("Preview storage is not configured.", 503);
 
   let upload: Awaited<ReturnType<typeof readUpload>>;
@@ -437,57 +615,21 @@ async function uploadPreview(request: Request, env: PreviewEnv): Promise<Respons
   if (String(metadata.repositoryId) !== trust.repositoryId) {
     return invalid("Preview metadata does not match the authenticated repository.");
   }
-  const buildId = `${metadata.runId}:${metadata.runAttempt}`;
-  const canonical = canonicalMetadata(metadata);
-  const existing = await env.PREVIEWS.prepare("SELECT * FROM preview_builds WHERE id = ?").bind(buildId).first<BuildRow>();
-  if (existing && existing.metadata_json !== canonical) return invalid("This workflow run already has different metadata.", 409);
-  if (existing?.status === "ready") {
-    const build = await getBuild(env.PREVIEWS, buildId, false, new URL(request.url).origin);
-    return json(build, { status: 200 });
-  }
+  const buildId = await beginUpload(
+    env.PREVIEWS,
+    metadata,
+    (asset) => previewStorageKey(metadata, asset.variant, asset.sha256),
+    new URL(request.url).origin,
+  );
+  if (buildId instanceof Response) return buildId;
   const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + RETENTION_SECONDS;
-  const statements: D1PreparedStatement[] = [];
-  if (existing?.status === "failed") {
-    statements.push(env.PREVIEWS.prepare("DELETE FROM preview_assets WHERE build_id = ?").bind(buildId));
-    statements.push(env.PREVIEWS.prepare("DELETE FROM preview_build_prs WHERE build_id = ?").bind(buildId));
-    statements.push(env.PREVIEWS.prepare(`
-      UPDATE preview_builds SET status = 'uploading', error = NULL, expires_at = ? WHERE id = ?
-    `).bind(expiresAt, buildId));
-  } else if (!existing) {
-    statements.push(env.PREVIEWS.prepare(`
-      INSERT INTO preview_builds
-        (id, run_id, run_attempt, event, status, commit_sha, branch, actor, run_url, repository,
-         source_repository, metadata_json, created_at, published_at, expires_at)
-      VALUES (?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-    `).bind(
-      buildId, metadata.runId, metadata.runAttempt, metadata.event, metadata.commitSha, metadata.branch,
-      metadata.actor, metadata.runUrl, metadata.repository, metadata.sourceRepository, canonical,
-      Math.floor(new Date(metadata.createdAt).getTime() / 1000), expiresAt,
-    ));
-  }
-  for (const pullRequest of metadata.pullRequests) {
-    statements.push(env.PREVIEWS.prepare(`
-      INSERT INTO preview_build_prs (build_id, pr_number, title, url, base_branch) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (build_id, pr_number) DO UPDATE SET
-        title = excluded.title, url = excluded.url, base_branch = excluded.base_branch
-    `).bind(buildId, pullRequest.number, pullRequest.title, pullRequest.url, pullRequest.baseBranch));
-  }
-  for (const asset of metadata.assets) {
-    statements.push(env.PREVIEWS.prepare(`
-      INSERT INTO preview_assets (build_id, variant, filename, size, sha256, r2_key) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (build_id, variant) DO UPDATE SET
-        filename = excluded.filename, size = excluded.size, sha256 = excluded.sha256, r2_key = excluded.r2_key
-    `).bind(buildId, asset.variant, asset.filename, asset.size, asset.sha256, previewStorageKey(metadata, asset.variant, asset.sha256)));
-  }
-  if (statements.length) await env.PREVIEWS.batch(statements);
 
   try {
     for (const asset of metadata.assets) {
       const file = files.get(asset.variant);
       if (!file) throw new Error(`Missing ${asset.filename}.`);
       await env.RELEASE_ASSETS.put(previewStorageKey(metadata, asset.variant, asset.sha256), file, {
-        sha256: Uint8Array.from(asset.sha256.match(/../g) || [], (value) => Number.parseInt(value, 16)).buffer,
+        sha256: hashBytes(asset.sha256),
         httpMetadata: {
           contentType: "application/octet-stream",
           contentDisposition: `attachment; filename="${asset.filename}"; filename*=UTF-8''${encodeURIComponent(asset.filename)}`,
@@ -555,6 +697,7 @@ async function listPreviewStorage(request: Request, env: PreviewEnv): Promise<Re
       headers: { "Cache-Control": "public, max-age=15, s-maxage=30" },
     });
 
+    // D1 permits 100 bound parameters and a page can have 100 keys, so the queries bind only keys.
     const placeholders = listed.objects.map(() => "?").join(",");
     const keys = listed.objects.map((object) => object.key);
     const [rows, archiveRows] = await Promise.all([env.PREVIEWS.prepare(`
@@ -570,8 +713,8 @@ async function listPreviewStorage(request: Request, env: PreviewEnv): Promise<Re
         a.r2_key AS asset_storage_key
       FROM preview_assets a
       JOIN preview_builds b ON b.id = a.build_id
-      WHERE a.r2_key IN (${placeholders}) AND b.status = 'ready' AND b.expires_at > ?
-    `).bind(...keys, Math.floor(Date.now() / 1000)).all<PreviewInventoryRow>(), env.PREVIEWS.prepare(`
+      WHERE a.r2_key IN (${placeholders}) AND b.status = 'ready' AND b.expires_at > unixepoch()
+    `).bind(...keys).all<PreviewInventoryRow>(), env.PREVIEWS.prepare(`
       SELECT
         b.*,
         (SELECT COUNT(*) FROM preview_assets c WHERE c.build_id = b.id) AS asset_count,
@@ -586,8 +729,8 @@ async function listPreviewStorage(request: Request, env: PreviewEnv): Promise<Re
         ar.legacy_deleted_at AS archive_legacy_deleted_at
       FROM preview_archives ar
       JOIN preview_builds b ON b.id = ar.build_id
-      WHERE ar.r2_key IN (${placeholders}) AND b.status = 'ready' AND b.expires_at > ?
-    `).bind(...keys, Math.floor(Date.now() / 1000)).all<PreviewArchiveInventoryRow>()]);
+      WHERE ar.r2_key IN (${placeholders}) AND b.status = 'ready' AND b.expires_at > unixepoch()
+    `).bind(...keys).all<PreviewArchiveInventoryRow>()]);
     const buildIds = [...new Set([
       ...rows.results.map((row) => row.id),
       ...archiveRows.results.map((row) => row.id),
@@ -656,9 +799,17 @@ async function listPreviewStorage(request: Request, env: PreviewEnv): Promise<Re
 export async function handlePreviewRequest(request: Request, env: PreviewEnv): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname === "/api/previews") {
-    if (request.method === "POST") return uploadPreview(request, env);
+    if (request.method === "POST") {
+      const isJson = request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json");
+      return isJson ? startArchiveUpload(request, env) : uploadPreview(request, env);
+    }
     if (request.method === "GET") return listPreviews(request, env);
     return invalid("Method not allowed.", 405);
+  }
+  const uploadMatch = url.pathname.match(/^\/api\/previews\/([0-9]+)(?::|%3A)([0-9]+)\/archive$/i);
+  if (uploadMatch) {
+    if (request.method !== "PUT") return invalid("Method not allowed.", 405);
+    return finishArchiveUpload(request, env, `${uploadMatch[1]}:${uploadMatch[2]}`);
   }
   const encodedBuildMatch = url.pathname.match(/^\/api\/previews\/([^/]+)$/);
   let buildId: string | null = null;
@@ -736,6 +887,18 @@ export async function reconcilePreviewArchives(env: PreviewEnv): Promise<void> {
   for (let index = 0; index < messages.length; index += 100) {
     await env.PREVIEW_TASKS.sendBatch(messages.slice(index, index + 100));
   }
+}
+
+/** Removes individual objects that an archive replaced, for deployments without the task queue. */
+export async function cleanupDueArchivedPreviews(env: PreviewEnv): Promise<void> {
+  if (!env.PREVIEWS || !env.RELEASE_ASSETS) return;
+  const due = await env.PREVIEWS.prepare(`
+    SELECT build_id AS id FROM preview_archives
+    WHERE legacy_deleted_at IS NULL AND legacy_delete_after <= unixepoch()
+    ORDER BY legacy_delete_after
+    LIMIT ${MAX_DUE_CLEANUPS}
+  `).all<{ id: string }>();
+  for (const { id } of due.results) await cleanupArchivedPreview(env, id);
 }
 
 export async function cleanupArchivedPreview(env: PreviewEnv, buildId: string): Promise<void> {

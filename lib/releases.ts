@@ -13,6 +13,9 @@ export interface AntiRollbackEpochRecommendation {
   reason?: string;
 }
 
+/** The check that the Worker completed. The browser always verifies the signature itself. */
+export type ServerVerification = "signature" | "claims";
+
 export interface Release {
   id: number;
   tag: string;
@@ -23,6 +26,7 @@ export interface Release {
   assets: ReleaseAsset[];
   antiRollbackEpoch?: AntiRollbackEpochRecommendation;
   attestation?: ReleaseAttestation;
+  serverVerification?: ServerVerification;
 }
 
 export interface ReleaseManifest {

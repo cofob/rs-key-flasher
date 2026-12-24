@@ -1,5 +1,6 @@
 import { Container } from "@cloudflare/containers";
 import { PREVIEW_VARIANTS, previewAssetFilename } from "../lib/previews";
+import { previewArchiveStorageKey } from "./previews";
 
 const LEGACY_GRACE_SECONDS = 24 * 60 * 60;
 
@@ -124,7 +125,7 @@ export class PreviewArchiver extends Container<PreviewArchiverEnv> {
       }
 
       const filename = `preview-${build.run_id}-${build.run_attempt}.tar.zst`;
-      const r2Key = `previews/${build.run_id}/${build.run_attempt}/${archiveSha256}-previews.tar.zst`;
+      const r2Key = previewArchiveStorageKey(build.run_id, build.run_attempt, archiveSha256);
       const stream = await container.exec(["cat", archivePath], { stdout: "pipe", stderr: "pipe" });
       this.renewActivityTimeout();
       if (!stream.stdout) throw new Error("The archive stream is not available.");

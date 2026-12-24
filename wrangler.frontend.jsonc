@@ -1,0 +1,13 @@
+{
+  // Pages only. Static Assets serves every request, so this deployment has no Worker code.
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rs-key-flasher-frontend",
+  "compatibility_date": "2026-05-22",
+  "assets": {
+    "directory": "./dist/client",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "flash.rskey.dev", "custom_domain": true }
+  ]
+}
