@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Alert, Container, Link } from "@cofob2/design-system-react/static";
+import { Alert, Link } from "@cofob2/design-system-react";
 import { withoutOldDomainMarker } from "../lib/old-domain";
 
 export function OldDomainNotice() {
@@ -17,15 +17,14 @@ export function OldDomainNotice() {
 
   if (!visible) return null;
   return (
-    <Container size="md" className="old-domain-notice">
-      <Alert
-        tone="warning"
-        title="RS-Key Web Flasher has moved"
-        dismissLabel="Dismiss"
-        onDismiss={() => setVisible(false)}
-      >
-        The new address is <Link href="/">flash.rskey.dev</Link>. Update your bookmarks and links.
-      </Alert>
-    </Container>
+    <Alert
+      variant="banner"
+      tone="warning"
+      title="This site has moved"
+      dismissLabel="Dismiss"
+      onDismiss={() => setVisible(false)}
+    >
+      The new address is <Link href="/">flash.rskey.dev</Link>. Update your bookmarks.
+    </Alert>
   );
 }

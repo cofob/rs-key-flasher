@@ -1,0 +1,153 @@
+.drawing,
+.scene {
+  display: block;
+  inline-size: 100%;
+  block-size: 10rem;
+}
+
+.scene {
+  position: relative;
+}
+
+/* The board turns in the empty space of the card above and below the frame. */
+.scene canvas {
+  position: absolute;
+  inset-block-start: calc(-1 * var(--cf-space-8));
+  inset-inline-start: 0;
+  inline-size: 100%;
+  block-size: calc(100% + var(--cf-space-8) + var(--cf-space-4));
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.scene canvas:active {
+  cursor: grabbing;
+}
+
+.drawing {
+  fill: none;
+  stroke: var(--cf-color-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.quiet {
+  stroke: var(--cf-color-border-strong);
+}
+
+.paper {
+  fill: var(--cf-color-surface);
+}
+
+.tint {
+  fill: var(--cf-color-accent-soft);
+}
+
+.solid {
+  fill: var(--cf-color-accent);
+  stroke: none;
+}
+
+.gap {
+  fill: var(--cf-color-canvas);
+  stroke: none;
+}
+
+.dashed {
+  stroke-dasharray: 2 7;
+}
+
+.success {
+  fill: var(--cf-color-success);
+  stroke: none;
+}
+
+.danger {
+  fill: var(--cf-color-danger);
+  stroke: none;
+}
+
+.mark {
+  stroke: var(--cf-color-canvas);
+}
+
+.label {
+  fill: var(--cf-color-text-strong);
+  stroke: none;
+  font-size: 15px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .press {
+    animation: press 5s var(--cf-ease-standard) infinite;
+  }
+
+  .pressLeft {
+    animation: press-left 5s var(--cf-ease-standard) infinite;
+  }
+
+  .plug {
+    animation: plug 5s var(--cf-ease-standard) infinite;
+  }
+
+  .pressUp {
+    animation: press-up 5s var(--cf-ease-standard) infinite;
+  }
+
+  .far {
+    --travel: -40px;
+  }
+
+  .plugUp {
+    animation: plug-up 5s var(--cf-ease-standard) infinite;
+  }
+
+  .data {
+    stroke-dasharray: 3 9;
+    animation: data 600ms linear infinite;
+  }
+
+  .bounce {
+    animation: bounce 3s var(--cf-ease-standard) infinite;
+  }
+}
+
+/* The finger holds the button, the cable goes in, and the finger releases the button. */
+@keyframes press {
+  0%, 10%, 80%, 100% { transform: translateY(-9px); }
+  22%, 66% { transform: none; }
+}
+
+@keyframes press-left {
+  0%, 10%, 80%, 100% { transform: translateX(9px); }
+  22%, 66% { transform: none; }
+}
+
+@keyframes press-up {
+  0%, 10%, 80%, 100% { transform: translateY(9px); }
+  22%, 66% { transform: none; }
+}
+
+@keyframes plug {
+  0%, 28% { transform: translateX(var(--travel, -22px)); }
+  46%, 92% { transform: none; }
+  100% { transform: translateX(var(--travel, -22px)); }
+}
+
+@keyframes plug-up {
+  0%, 28% { transform: translateY(12px); }
+  46%, 92% { transform: none; }
+  100% { transform: translateY(12px); }
+}
+
+@keyframes data {
+  to { stroke-dashoffset: -12; }
+}
+
+@keyframes bounce {
+  0%, 100% { transform: translateX(-12px); }
+  45%, 55% { transform: none; }
+}

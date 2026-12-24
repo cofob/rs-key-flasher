@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  type FirmwareAsset,
   firmwareAssets,
   firmwareProfiles,
   findOfficialAssetBySha256,
   parseAntiRollbackEpochMarker,
   parseFirmwareAsset,
   recommendVariant,
+  variantLabel,
   releaseManifestFromGitHub,
 } from "../lib/releases";
 
@@ -94,6 +96,12 @@ describe("release asset parsing", () => {
       variant,
     }));
     expect(firmwareProfiles(assets)).toEqual(["default", "fips", "fips-pqc"]);
+  });
+
+  it("does not show an image for one product or an unknown image as a profile", () => {
+    const assets = ["default", "romu", "token2-pico", "future-board"].map((variant) => ({ variant }) as FirmwareAsset);
+    expect(firmwareProfiles(assets)).toEqual(["default"]);
+    expect(variantLabel("romu")).toBe("Bitmerse Romu");
   });
 
   it("finds a local UF2 digest in all official release assets", () => {

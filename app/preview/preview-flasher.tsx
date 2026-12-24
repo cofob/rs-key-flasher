@@ -1,18 +1,25 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatDateTime } from "@cofob2/design-system-css";
 import {
   Alert,
+  Badge,
   Button,
+  Disclosure,
+  EmptyState,
+  Grid,
   Heading,
   Inline,
   Link,
+  List,
+  SearchField,
   Select,
+  Skeleton,
   Stack,
   Text,
   TextField,
-} from "@cofob2/design-system-react/static";
-import { Search } from "lucide-react";
+} from "@cofob2/design-system-react";
 import type {
   PreviewBuild,
   PreviewBuildSummary,
@@ -21,6 +28,7 @@ import type {
 } from "../../lib/previews";
 import type { FirmwareAsset, PreviewFirmwareAsset } from "../../lib/releases";
 import { FirmwareWorkbench } from "../firmware-workbench";
+import { NoBuildsDrawing } from "../illustrations/drawings";
 
 const API_BASE = import.meta.env.VITE_FLASHER_API_BASE || "";
 
@@ -33,23 +41,28 @@ interface Filters {
 
 const EMPTY_FILTERS: Filters = { q: "", kind: "all", pr: "", branch: "" };
 
+const BUILDS_PER_PAGE = 5;
+const COMMITS_PER_PAGE = 20;
+
+/** The dates come after the page loads, so the time zone of the browser cannot change the first render. */
 function formatDate(value: string): string {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return formatDateTime(value, { locale, timeZone });
 }
 
-export function queryFor(filters: Filters, cursor?: string): URLSearchParams {
+function queryFor(filters: Filters, limit: number, cursor?: string): URLSearchParams {
   const query = new URLSearchParams();
   if (filters.q) query.set("q", filters.q);
   if (filters.kind !== "all") query.set("kind", filters.kind);
   if (filters.pr) query.set("pr", filters.pr);
   if (filters.branch) query.set("branch", filters.branch);
-  query.set("limit", "20");
+  query.set("limit", String(limit));
   if (cursor) query.set("cursor", cursor);
   return query;
 }
 
-async function fetchList(filters: Filters, cursor?: string, commit?: string): Promise<PreviewListResponse> {
-  const query = queryFor(filters, cursor);
+async function fetchList(filters: Filters, limit: number, cursor?: string, commit?: string): Promise<PreviewListResponse> {
+  const query = queryFor(filters, limit, cursor);
   if (commit) query.set("commit", commit);
   const response = await fetch(`${API_BASE}/api/previews?${query}`);
   const body = await response.json() as PreviewListResponse | { error?: string };
@@ -98,6 +111,18 @@ interface PreviewCatalogProps {
   onLoadHistory(): void;
 }
 
+function BuildDetails({ item }: { item: PreviewBuildSummary }) {
+  return (
+    <Inline gap="sm" align="baseline">
+      <Text as="span" size="sm">{item.branch} by {item.actor}, {formatDate(item.publishedAt)}</Text>
+      <Link href={`https://github.com/${item.sourceRepository}/commit/${item.commitSha}`} external>
+        {item.commitSha.slice(0, 12)}
+      </Link>
+      <Link href={item.runUrl} external>CI run</Link>
+    </Inline>
+  );
+}
+
 export function PreviewCatalog({
   draft,
   items,
@@ -117,107 +142,102 @@ export function PreviewCatalog({
 }: PreviewCatalogProps) {
   const selectedPr = selected?.pullRequests[0];
   return (
-    <Stack gap="lg" className="preview-catalog">
+    <Stack gap="lg">
       <form onSubmit={onSearch}>
         <Stack gap="md">
-          <TextField
-            label="Search previews"
-            type="search"
-            placeholder="PR title, branch, actor, or commit"
+          <SearchField
+            label="Search"
+            hint="Title of a pull request, branch, author, or commit."
             value={draft.q}
-            onChange={(event) => onDraftChange({ ...draft, q: event.target.value })}
+            onValueChange={(q) => onDraftChange({ ...draft, q })}
           />
-          <div className="preview-filter-grid">
+          <Disclosure heading="Filters" defaultOpen={draft.kind !== "all" || Boolean(draft.pr || draft.branch)}>
+          <Grid columns={3} minColumnWidth="12rem">
             <Select
               label="Build type"
               value={draft.kind}
+              options={[
+                { value: "all", label: "All" },
+                { value: "pr", label: "Pull requests" },
+                { value: "main", label: "main" },
+              ]}
               onChange={(event) => onDraftChange({ ...draft, kind: event.target.value as PreviewKind })}
-            >
-              <option value="all">All</option>
-              <option value="pr">Pull requests</option>
-              <option value="main">main</option>
-            </Select>
+            />
             <TextField
               label="PR number"
               inputMode="numeric"
-              placeholder="16"
               value={draft.pr}
               onChange={(event) => onDraftChange({ ...draft, pr: event.target.value.replace(/\D/g, "") })}
             />
             <TextField
               label="Branch"
-              placeholder="feature/example"
               value={draft.branch}
               onChange={(event) => onDraftChange({ ...draft, branch: event.target.value })}
             />
-          </div>
-          <Inline gap="sm" wrap>
-            <Button type="submit" startIcon={Search} loading={loading}>Search</Button>
-            <Button type="button" variant="secondary" onClick={onReset}>Reset</Button>
+          </Grid>
+          </Disclosure>
+          <Inline gap="sm">
+            <Button type="submit" variant="secondary" loading={loading}>Search</Button>
+            <Button variant="ghost" onClick={onReset}>Reset</Button>
           </Inline>
         </Stack>
       </form>
 
-      {error && <Alert tone="danger" title="Preview builds are unavailable">{error}</Alert>}
+      {error && <Alert tone="danger" title="Could not load the preview builds">{error}</Alert>}
       {!error && !loading && !items.length && (
-        <Alert tone="info" title="No preview builds found">Change the filters or wait for a successful firmware CI run.</Alert>
+        <Stack gap="none">
+          <NoBuildsDrawing />
+          <EmptyState title="No builds found" description="Change the search or the filters." />
+        </Stack>
+      )}
+      {loading && !items.length && (
+        <Stack gap="sm" aria-hidden>
+          {Array.from({ length: BUILDS_PER_PAGE }, (_, index) => <Skeleton key={index} variant="rectangle" height="4.5rem" />)}
+        </Stack>
       )}
 
-      <Stack gap="sm">
-        <Heading level={3} size="md">Recent builds</Heading>
-        <div className="preview-build-list">
-          {items.map((item) => {
-            const pullRequest = item.pullRequests[0];
-            return (
-              <article className="preview-build" data-selected={selected?.id === item.id} key={item.id}>
-                <Stack gap="sm">
-                  <Inline justify="between" align="start" gap="sm" wrap>
-                    <Stack gap="sm">
-                      <Text as="span">
-                        {pullRequest ? (
-                          <Link href={pullRequest.url} external>PR #{pullRequest.number}: {pullRequest.title}</Link>
-                        ) : <strong>main build</strong>}
-                      </Text>
-                      <Text size="sm" tone="muted">
-                        {item.branch} by {item.actor}
-                      </Text>
-                    </Stack>
-                    <Button type="button" size="sm" variant="secondary" onClick={() => onSelect(item)}>
-                      {selected?.id === item.id ? "Selected" : "Use build"}
+      {items.length > 0 && (
+        <Stack gap="md" align="start">
+          <Heading level={3} size="md">Builds</Heading>
+          <List
+            variant="bordered"
+            aria-busy={loading}
+            items={items.map((item) => {
+              const pullRequest = item.pullRequests[0];
+              return {
+                id: item.id,
+                title: pullRequest
+                  ? <Link href={pullRequest.url} external>#{pullRequest.number} {pullRequest.title}</Link>
+                  : `Build of ${item.branch}`,
+                description: <BuildDetails item={item} />,
+                trailing: selected?.id === item.id
+                  ? <Badge tone="accent">Selected</Badge>
+                  : (
+                    <Button size="sm" variant="secondary" aria-label={`Select build ${item.commitSha.slice(0, 12)}`} onClick={() => onSelect(item)}>
+                      Select
                     </Button>
-                  </Inline>
-                  <Inline gap="md" wrap>
-                    <Link href={`https://github.com/${item.sourceRepository}/commit/${item.commitSha}`} external>
-                      {item.commitSha.slice(0, 12)}
-                    </Link>
-                    <Text as="span" size="sm" tone="muted">{formatDate(item.publishedAt)}</Text>
-                    <Link href={item.runUrl} external>CI run {item.runId} · attempt {item.runAttempt}</Link>
-                  </Inline>
-                </Stack>
-              </article>
-            );
-          })}
-        </div>
-        {nextCursor && <Button type="button" variant="secondary" loading={loading} onClick={onLoadMore}>Load more builds</Button>}
-      </Stack>
+                  ),
+              };
+            })}
+          />
+          {nextCursor && <Button variant="secondary" loading={loading} onClick={onLoadMore}>Load more builds</Button>}
+        </Stack>
+      )}
 
       {selected && (
-        <Stack gap="sm" className="preview-history">
-          <Heading level={3} size="md">Commit history</Heading>
-          <Text size="sm" tone="muted">
-            {selectedPr ? `Pull request #${selectedPr.number}` : `main · ${selected.branch}`}
-          </Text>
-          <Select label="Commit" value={selected.commitSha} onChange={(event) => onCommit(event.target.value)}>
-            {commitHistory.map((item) => (
-              <option key={item.id} value={item.commitSha}>
-                {item.commitSha.slice(0, 12)} · {formatDate(item.publishedAt)}
-              </option>
-            ))}
-          </Select>
+        <Stack gap="sm" align="start">
+          <Select
+            label="Commit"
+            hint={selectedPr ? `Builds of pull request #${selectedPr.number}.` : `Builds of ${selected.branch}.`}
+            value={selected.commitSha}
+            options={commitHistory.map((item) => ({
+              value: item.commitSha,
+              label: `${item.commitSha.slice(0, 12)}, ${formatDate(item.publishedAt)}`,
+            }))}
+            onChange={(event) => onCommit(event.target.value)}
+          />
           {historyCursor && (
-            <Button type="button" variant="secondary" loading={loading} onClick={onLoadHistory}>
-              Load older commits
-            </Button>
+            <Button size="sm" variant="secondary" loading={loading} onClick={onLoadHistory}>Load older commits</Button>
           )}
         </Stack>
       )}
@@ -254,7 +274,7 @@ export function PreviewFlasher() {
     const streamFilters: Filters = pullRequest
       ? { ...EMPTY_FILTERS, kind: "pr", pr: String(pullRequest.number) }
       : { ...EMPTY_FILTERS, kind: "main", branch: build.branch };
-    const page = await fetchList(streamFilters, cursor);
+    const page = await fetchList(streamFilters, COMMITS_PER_PAGE, cursor);
     setCommitHistory((current) => {
       const combined = cursor ? [...current, ...page.items] : page.items;
       if (!combined.some((item) => item.id === build.id)) combined.unshift(build);
@@ -283,7 +303,7 @@ export function PreviewFlasher() {
     setLoading(true);
     setError("");
     try {
-      const page = await fetchList(nextFilters, cursor, initialCommit);
+      const page = await fetchList(nextFilters, BUILDS_PER_PAGE, cursor, initialCommit);
       if (epoch !== requestEpoch.current) return;
       setItems((current) => cursor ? [...current, ...page.items] : page.items);
       setNextCursor(page.nextCursor);
@@ -343,17 +363,17 @@ export function PreviewFlasher() {
 
   return (
     <FirmwareWorkbench
-      title="Development preview builds"
-      description="Find a successful CI build, inspect its commit, and download, sign, or flash the selected firmware."
+      page="previews"
+      title="Preview builds"
+      description="Flash firmware from pull requests and the main branch."
       remoteLabel="Preview build"
-      remoteDescription="Choose a successful CI build"
       assets={assets}
       remoteTrusted={Boolean(selected && selected.assets.length === 20)}
-      notices={(
-        <Alert tone="warning" title="Preview firmware is experimental">
-          Preview builds contain unmerged or recently changed code. They are not official releases and can be broken. Check the pull request and commit before you use them.
-        </Alert>
-      )}
+      notices={[
+        <Alert key="preview" tone="warning" title="Preview firmware is not released">
+          It can have errors. Read the pull request before you flash it.
+        </Alert>,
+      ]}
       catalog={(
         <PreviewCatalog
           draft={draft}
@@ -373,7 +393,6 @@ export function PreviewFlasher() {
           onLoadHistory={() => { if (selected && historyCursor) void loadHistory(selected, historyCursor); }}
         />
       )}
-      footerNavigation={<Link href="/">Official releases</Link>}
     />
   );
 }

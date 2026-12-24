@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Link, Select, Stack, Switch, Text } from "@cofob2/design-system-react/static";
-import { ShieldCheck } from "lucide-react";
+import { Alert, BlueLine, Button, Inline, Link, Select, Spinner, Stack, StatusIndicator, Switch, Text } from "@cofob2/design-system-react";
+import { ExternalLink } from "lucide-react";
 import { createReleaseAttestationLoader, RS_KEY_REPOSITORY_URL } from "../lib/release-attestation";
 import {
   firmwareAssets,
@@ -11,6 +11,7 @@ import {
   type Release,
   type ReleaseManifest,
 } from "../lib/releases";
+import { RS_KEY_DOCS } from "./docs-links";
 import { FirmwareWorkbench } from "./firmware-workbench";
 
 type AttestationCheck = { status: "pending" | "verified" | "failed"; error?: string };
@@ -19,6 +20,7 @@ const API_SOURCE_KEY = "rs-key-flasher-api-source";
 const GITHUB_RELEASES_URL = "https://api.github.com/repos/TheMaxMur/RS-Key/releases?per_page=100";
 
 interface ReleaseCatalogProps {
+  loading: boolean;
   releases: Release[];
   release?: Release;
   releaseTag: string;
@@ -28,7 +30,41 @@ interface ReleaseCatalogProps {
   onPrereleasesChange(value: boolean): void;
 }
 
+function ReleaseCheck({ attestation }: { attestation: AttestationCheck }) {
+  if (attestation.status === "pending") {
+    return (
+      <Inline gap="sm" align="center">
+        <Spinner size="sm" label="Verifying the release" />
+        <Text as="span" size="sm" tone="muted">Verifying the release…</Text>
+      </Inline>
+    );
+  }
+  if (attestation.status === "verified") {
+    return <StatusIndicator tone="success">Release verified</StatusIndicator>;
+  }
+  return (
+    <Alert tone="danger" title="The release could not be verified">
+      {attestation.error || "Do not flash this release."}
+    </Alert>
+  );
+}
+
+function RollbackAdvice({ reason }: { reason?: string }) {
+  return (
+    <Alert tone="warning" title="This release recommends a higher rollback version">
+      <Stack gap="sm">
+        {reason && <Text>{reason}</Text>}
+        <Text>
+          If your device uses anti-rollback, sign this release with the version of the device plus 1. The change is
+          permanent. <Link href={RS_KEY_DOCS.antiRollback} external>About anti-rollback</Link>
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
 export function ReleaseCatalog({
+  loading,
   releases,
   release,
   releaseTag,
@@ -45,51 +81,30 @@ export function ReleaseCatalog({
         disabled={!releases.length}
         onChange={(event) => onReleaseChange(event.target.value)}
       >
-        {!releases.length && <option value="">Loading releases…</option>}
+        {!releases.length && <option value="">{loading ? "Loading releases…" : "No releases"}</option>}
         {releases.map((item) => (
           <option key={item.tag} value={item.tag}>
-            {item.tag}{item.prerelease ? " · prerelease" : ""}
+            {item.tag}{item.prerelease ? " (prerelease)" : ""}
           </option>
         ))}
       </Select>
+      {attestation && <ReleaseCheck attestation={attestation} />}
       <Switch
         label="Show prereleases"
         checked={showPrereleases}
-        onChange={(event) => onPrereleasesChange(event.target.checked)}
+        onCheckedChange={onPrereleasesChange}
       />
-      <Text size="sm" tone="muted">
-        Source: <Link href={RS_KEY_REPOSITORY_URL} external>official RS-Key repository</Link>
-      </Text>
-      {release?.antiRollbackEpoch && (
-        <Alert tone="warning" title="Anti-rollback floor increase recommended">
-          <Stack gap="sm">
-            {release.antiRollbackEpoch.reason && <Text>{release.antiRollbackEpoch.reason}</Text>}
-            <Text>
-              If this device already enforces anti-rollback, inspect its current OTP floor and sign this fixed
-              firmware at floor + 1. This permanently uses one of the device&apos;s 48 rollback steps.
-            </Text>
-            <Text>
-              The flasher will not change the rollback version automatically. Review the RS-Key{" "}
-              <Link href="https://themaxmur.github.io/RS-Key/anti-rollback.html" external>anti-rollback guide</Link>{" "}
-              before you continue.
-            </Text>
-          </Stack>
-        </Alert>
-      )}
-      {attestation?.status === "pending" && (
-        <Alert tone="warning" title="Verifying the GitHub release">
-          This browser is checking the keyless release attestation.
-        </Alert>
-      )}
-      {attestation?.status === "verified" && (
-        <Alert tone="success" title="GitHub release verified" icon={ShieldCheck}>
-          The keyless attestation, Git tag, and all release asset SHA-256 values are valid.
-        </Alert>
-      )}
-      {attestation?.status === "failed" && (
-        <Alert tone="danger" title="GitHub release attestation failed">
-          {attestation.error || "This browser could not verify the release."}
-        </Alert>
+      {release && (
+        <Button
+          variant="secondary"
+          fullWidth
+          endIcon={ExternalLink}
+          href={`${RS_KEY_REPOSITORY_URL}/releases/tag/${encodeURIComponent(release.tag)}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Release on GitHub
+        </Button>
       )}
     </Stack>
   );
@@ -102,17 +117,29 @@ export function Flasher() {
   const [showPrereleases, setShowPrereleases] = useState(false);
   const [directGitHub, setDirectGitHub] = useState(false);
   const [directFallback, setDirectFallback] = useState(false);
+  const [directError, setDirectError] = useState("");
+  // The choice of the user, which can differ from the source of the current list. A new object loads the list again.
+  const [request, setRequest] = useState<{ preferGitHub: boolean } | null>(null);
   const [attestationChecks, setAttestationChecks] = useState<Record<string, AttestationCheck>>({});
 
   const verificationTasks = useRef(new Map<Release, Promise<AttestationCheck>>());
   const [loadAttestation] = useState(() => createReleaseAttestationLoader({ Accept: "application/vnd.github+json" }));
 
   useEffect(() => {
-    const useDirectGitHub = localStorage.getItem(API_SOURCE_KEY) === "github";
+    // The page is exported without the choice, so it is read after the first render.
+    void Promise.resolve().then(() => setRequest({ preferGitHub: localStorage.getItem(API_SOURCE_KEY) === "github" }));
+  }, []);
+
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false;
     const directHeaders = { Accept: "application/vnd.github+json" };
     const fetchManifest = async (url: string, direct: boolean): Promise<ReleaseManifest> => {
       const response = await fetch(url, direct ? { headers: directHeaders } : undefined);
       const body = await response.json() as unknown;
+      if (direct && (response.status === 403 || response.status === 429)) {
+        throw new Error("GitHub limits the number of requests from your network. Try again in an hour.");
+      }
       if (!response.ok) {
         const message = typeof body === "object" && body && "message" in body
           ? String(body.message)
@@ -123,20 +150,29 @@ export function Flasher() {
     };
     const loadDirect = () => fetchManifest(GITHUB_RELEASES_URL, true);
     resolveReleaseManifest(
-      useDirectGitHub,
+      request.preferGitHub,
       () => fetchManifest(`${import.meta.env.VITE_FLASHER_API_BASE || ""}/api/releases`, false),
       loadDirect,
     )
-      .then(({ manifest: data, directGitHub: resolvedDirectGitHub, directFallback: usedDirectFallback }) => {
+      .then(({ manifest: data, directGitHub: resolvedDirectGitHub, directFallback: usedDirectFallback, directError: reason }) => {
+        if (cancelled) return;
+        setReleaseError("");
+        setDirectError(reason ?? "");
         setAttestationChecks({});
         setDirectGitHub(resolvedDirectGitHub);
         setDirectFallback(usedDirectFallback);
         setManifest(data);
         const stable = data.releases.find((release) => !release.prerelease);
-        setReleaseTag(stable?.tag || data.releases[0]?.tag || "");
+        // A change of the source keeps the selected release.
+        setReleaseTag((current) => data.releases.some(({ tag }) => tag === current)
+          ? current
+          : stable?.tag || data.releases[0]?.tag || "");
       })
-      .catch((reason) => setReleaseError(reason instanceof Error ? reason.message : "Could not load releases."));
-  }, []);
+      .catch((reason) => {
+        if (!cancelled) setReleaseError(reason instanceof Error ? reason.message : "Could not load releases.");
+      });
+    return () => { cancelled = true; };
+  }, [request]);
 
   const visibleReleases = useMemo(
     () => manifest?.releases.filter((release) => showPrereleases || !release.prerelease) || [],
@@ -192,38 +228,51 @@ export function Flasher() {
     attestationChecks[item.tag]?.status === "failed",
   ));
 
-  function changeApiSource(useDirectGitHub: boolean): void {
-    localStorage.setItem(API_SOURCE_KEY, useDirectGitHub ? "github" : "proxy");
-    location.reload();
+  function load(preferGitHub: boolean): void {
+    localStorage.setItem(API_SOURCE_KEY, preferGitHub ? "github" : "proxy");
+    setReleaseError("");
+    setRequest({ preferGitHub });
   }
 
   return (
     <FirmwareWorkbench
-      title="Flash your RS-Key"
-      description="Pick the right firmware, connect an RP2350 device in BOOTSEL mode, and install it with read-back verification."
-      remoteLabel="GitHub release"
-      remoteDescription="Choose a published build"
+      page="releases"
+      title={<>Flash <BlueLine>RS-Key</BlueLine></>}
+      description="Install RS-Key firmware on an RP2350 device over USB."
+      remoteLabel="Release"
+      guided
       assets={assets}
       remoteTrusted={releaseAttestation?.status === "verified"}
       directGitHub={directGitHub && !directFallback}
       officialReleases={verifiedOfficialReleases}
       officialComparisonReady={officialComparisonReady}
       officialComparisonFailed={officialComparisonFailed}
-      notices={<>
-        {releaseError && <Alert tone="danger" title="Releases are unavailable">{releaseError}</Alert>}
-        {directFallback && (
-          <Alert tone="warning" title="Using the Direct GitHub API">
-            GitHub supplied current release data. Firmware downloads still use the flasher API.
+      notices={[
+        releaseError && (
+          <Alert key="error" tone="danger" title="Could not load the releases">
+            <Stack gap="sm" align="start">
+              <Text>{releaseError}</Text>
+              <Button size="sm" variant="secondary" onClick={() => load(Boolean(request?.preferGitHub))}>Try again</Button>
+            </Stack>
           </Alert>
-        )}
-        {manifest?.stale && (
-          <Alert tone="warning" title="Using cached release data">
-            GitHub is unavailable. Cached firmware remains available when it is already mirrored.
+        ),
+        directError && (
+          <Alert key="direct" tone="warning" title="The releases come from this site">{directError}</Alert>
+        ),
+        directFallback && (
+          <Alert key="fallback" tone="info" title="The release list comes from GitHub">
+            The list on this site was old. Firmware downloads still come from this site.
           </Alert>
-        )}
-      </>}
+        ),
+        manifest?.stale && (
+          <Alert key="stale" tone="warning" title="The release list can be old">
+            GitHub is not available. New releases can be missing.
+          </Alert>
+        ),
+      ]}
       catalog={(
         <ReleaseCatalog
+          loading={!releaseError && !manifest}
           releases={visibleReleases}
           release={release}
           releaseTag={releaseTag}
@@ -233,13 +282,13 @@ export function Flasher() {
           onPrereleasesChange={setShowPrereleases}
         />
       )}
-      footerNavigation={<Link href="/preview">Development previews</Link>}
+      signingNotice={release?.antiRollbackEpoch && <RollbackAdvice reason={release.antiRollbackEpoch.reason} />}
       footerControls={(
         <Switch
-          className="api-source-switch"
-          label="Direct GitHub API"
-          checked={directGitHub && !directFallback}
-          onChange={(event) => changeApiSource(event.target.checked)}
+          size="sm"
+          label="Load from GitHub directly"
+          checked={request?.preferGitHub ?? false}
+          onCheckedChange={load}
         />
       )}
     />

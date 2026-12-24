@@ -20,12 +20,19 @@ const MKEK_ROW = 0xe90;
 const KEY_ROWS = 16;
 const CHAFF_OFFSET = 0x20;
 const PAGE58_LOCK_ROW = 0xff5;
+// Closes BOOTSEL and Non-secure access.
 const PAGE58_LOCK_VALUE = 0x3c3c3c;
+// RS-Key 0.5.0 and later also makes the page read-only for Secure code.
+const PAGE58_LATCH_VALUE = 0x3d3d3d;
+const DEBUG_DISABLE_BIT = 1 << 2;
+const SECURE_DEBUG_DISABLE_BIT = 1 << 1;
+const HARDEN_MASK = SECURE_DEBUG_DISABLE_BIT | DEBUG_DISABLE_BIT | (1 << 4) | (3 << 5);
 
 export interface SecureBootOtpState {
   serial: string;
   secureBootEnabled: boolean;
   debugDisabled: boolean;
+  secureDebugDisabled: boolean;
   glitchDetectorEnabled: boolean;
   glitchSensitivity: number;
   keyValid: number;
@@ -86,10 +93,33 @@ function same(values: number[]): boolean {
   return values.every((value) => value === values[0]);
 }
 
-function bitCount(value: number): number {
-  let count = 0;
-  for (let current = value >>> 0; current; current >>>= 1) count += current & 1;
-  return count;
+/** The boot ROM uses the highest programmed bit, also after a version jump. */
+function rollbackFloor(low: number, high: number): number {
+  return high ? 24 + (32 - Math.clz32(high)) : 32 - Math.clz32(low);
+}
+
+/** The lock row has three copies of one byte. The hardware uses the majority of each bit. */
+function lockByte(raw: number): number {
+  return majority([raw & 0xff, (raw >>> 8) & 0xff, (raw >>> 16) & 0xff]);
+}
+
+/** True if BOOTSEL cannot read the page. A read of such a page is a USB error. */
+function bootselReadBlocked(raw: number): boolean {
+  return Boolean(lockByte(raw) & 0x20);
+}
+
+/** Accepts the two policies of RS-Key, also if one of the three copies is not complete. */
+function knownPage58Lock(raw: number): boolean {
+  return !(raw & ~PAGE58_LATCH_VALUE) && (lockByte(raw) & (PAGE58_LOCK_VALUE & 0xff)) === (PAGE58_LOCK_VALUE & 0xff);
+}
+
+export function isHardened(state: SecureBootOtpState): boolean {
+  return state.debugDisabled && state.secureDebugDisabled && state.glitchDetectorEnabled && state.glitchSensitivity === 3;
+}
+
+/** Page 1 holds the debug bits. After its lock, BOOTSEL cannot add a missing bit. */
+export function isHardeningBlocked(state: SecureBootOtpState): boolean {
+  return !isHardened(state) && bootloaderPageLocked(state.page1Lock);
 }
 
 function knownBootPageLock(value: number): boolean {
@@ -131,7 +161,7 @@ async function readState(connection: Picoboot, serial: string): Promise<SecureBo
   const problems: string[] = [];
 
   let page58: SecureBootOtpState["page58"];
-  if (page58Locks[1] === PAGE58_LOCK_VALUE) {
+  if (bootselReadBlocked(page58Locks[1])) {
     page58 = "locked";
   } else {
     const rows = rawValues(await connection.otpRead(DEVK_ROW, KEY_ROWS * 4));
@@ -169,7 +199,7 @@ async function readState(connection: Picoboot, serial: string): Promise<SecureBo
   if (!knownBootPageLock(page2Lock)) problems.push("Page 2 has an unknown lock policy.");
   if (bootloaderPageLocked(page1Lock) !== bootloaderPageLocked(page2Lock)) problems.push("Page 1 and page 2 lock states differ.");
   if (page58Locks[0] !== 0) problems.push("Page 58 LOCK0 is not blank.");
-  if (page58Locks[1] !== 0 && page58Locks[1] !== PAGE58_LOCK_VALUE) problems.push("Page 58 has an unknown lock policy.");
+  if (page58Locks[1] !== 0 && !knownPage58Lock(page58Locks[1])) problems.push("Page 58 has an unknown lock policy.");
   for (let slot = 0; slot < 4; slot++) {
     if ((keyValid & (1 << slot)) && !fingerprints[slot]) problems.push(`Slot ${slot} is valid but has no fingerprint.`);
     if (fingerprints[slot] && !(keyValid & (1 << slot))) problems.push(`Slot ${slot} has a fingerprint but is not KEY_VALID.`);
@@ -179,7 +209,8 @@ async function readState(connection: Picoboot, serial: string): Promise<SecureBo
   return {
     serial,
     secureBootEnabled: Boolean(crit1 & 1),
-    debugDisabled: Boolean(crit1 & (1 << 2)),
+    debugDisabled: Boolean(crit1 & DEBUG_DISABLE_BIT),
+    secureDebugDisabled: Boolean(crit1 & SECURE_DEBUG_DISABLE_BIT),
     glitchDetectorEnabled: Boolean(crit1 & (1 << 4)),
     glitchSensitivity: (crit1 >>> 5) & 3,
     keyValid,
@@ -190,7 +221,7 @@ async function readState(connection: Picoboot, serial: string): Promise<SecureBo
     page2Lock,
     pagesLocked: bootloaderPageLocked(page1Lock) && bootloaderPageLocked(page2Lock),
     rollbackRequired: Boolean(flags0 & ROLLBACK_REQUIRED_BIT),
-    bootVersion: bitCount(majority(version0Rows)) + bitCount(majority(version1Rows)),
+    bootVersion: rollbackFloor(majority(version0Rows), majority(version1Rows)),
     page58,
     consistent: problems.length === 0,
     problems,
@@ -289,12 +320,12 @@ export async function hardenSecureBoot(device: USBDevice, fingerprintHex: string
     const before = await readState(connection, device.serialNumber || "unknown");
     if (!before.consistent || !before.trustedSlots.length) throw new Error("A consistent trusted boot key is required before hardening.");
     requireTrustedFingerprint(before, fingerprintHex);
-    const desired = rbit8(rawValues(await connection.otpRead(CRIT1_ROW, CRIT1_COPIES))) | 0x04 | 0x10 | 0x60;
+    if (isHardened(before)) return before;
+    if (isHardeningBlocked(before)) throw new Error("OTP page 1 is locked. BOOTSEL cannot add the missing hardening bits.");
+    const desired = rbit8(rawValues(await connection.otpRead(CRIT1_ROW, CRIT1_COPIES))) | HARDEN_MASK;
     await writeRawOr(connection, CRIT1_ROW, Array(CRIT1_COPIES).fill(desired));
     const state = await readState(connection, device.serialNumber || "unknown");
-    if (!state.debugDisabled || !state.glitchDetectorEnabled || state.glitchSensitivity !== 3) {
-      throw new Error("Secure-boot hardening verification failed.");
-    }
+    if (!isHardened(state)) throw new Error("Secure-boot hardening verification failed.");
     return state;
   });
 }
@@ -304,9 +335,7 @@ export async function enableSecureBoot(device: USBDevice, fingerprintHex: string
     const before = await readState(connection, device.serialNumber || "unknown");
     if (!before.consistent || !before.trustedSlots.length) throw new Error("A trusted boot key is required before secure boot can be enabled.");
     requireTrustedFingerprint(before, fingerprintHex);
-    if (!before.debugDisabled || !before.glitchDetectorEnabled || before.glitchSensitivity !== 3) {
-      throw new Error("Run the hardening stage before secure-boot enforcement.");
-    }
+    if (!isHardened(before)) throw new Error("Run the hardening stage before secure-boot enforcement.");
     if (!before.secureBootEnabled) {
       const desired = rbit8(rawValues(await connection.otpRead(CRIT1_ROW, CRIT1_COPIES))) | 1;
       await writeRawOr(connection, CRIT1_ROW, Array(CRIT1_COPIES).fill(desired));
@@ -324,6 +353,9 @@ export async function lockSecureBootPages(device: USBDevice, fingerprintHex: str
       throw new Error("Full lock requires secure boot and exactly one trusted key slot.");
     }
     requireTrustedFingerprint(before, fingerprintHex);
+    if (!isHardened(before)) {
+      throw new Error("Complete the hardening stage before the lock. The lock makes the missing bits permanent.");
+    }
     if ((before.page1Lock & ~PAGE_LOCK_BL_RO) || (before.page2Lock & ~PAGE_LOCK_BL_RO)) {
       throw new Error("The key pages contain an unknown lock policy.");
     }

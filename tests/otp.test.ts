@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   hardenSecureBoot,
+  isHardeningBlocked,
+  lockSecureBootPages,
   readSecureBootOtpState,
 } from "../lib/otp";
 
@@ -11,6 +13,8 @@ class FakeOtpUsb {
   opened = false;
   raw = new Uint32Array(0x1000);
   ecc = new Uint16Array(0x1000);
+  /** BOOTSEL cannot read these pages, as on a device with a page lock. */
+  blockedPages = new Set<number>();
   private pending: { id: number; row: number; count: number; ecc: boolean } | null = null;
   private alternate = {
     alternateSetting: 0,
@@ -68,6 +72,8 @@ class FakeOtpUsb {
 
   async transferIn(_endpoint: number, length: number) {
     if (length > 1 && this.pending?.id === 0x8c) {
+      const page = this.pending.row >> 6;
+      if (this.blockedPages.has(page)) return { status: "stall", data: new DataView(new ArrayBuffer(0)) };
       const rowSize = this.pending.ecc ? 2 : 4;
       const bytes = new Uint8Array(this.pending.count * rowSize);
       const view = new DataView(bytes.buffer);
@@ -117,8 +123,8 @@ describe("secure-boot OTP state", () => {
     const fingerprint = new Uint8Array(32).fill(0x11);
     trustSlotZero(usb, fingerprint);
     const state = await hardenSecureBoot(usb as unknown as USBDevice, "11".repeat(32));
-    expect(Array.from(usb.raw.slice(0x40, 0x48))).toEqual(Array(8).fill(0x74));
-    expect(state).toMatchObject({ consistent: true, debugDisabled: true, glitchDetectorEnabled: true, glitchSensitivity: 3 });
+    expect(Array.from(usb.raw.slice(0x40, 0x48))).toEqual(Array(8).fill(0x76));
+    expect(state).toMatchObject({ consistent: true, debugDisabled: true, secureDebugDisabled: true, glitchDetectorEnabled: true, glitchSensitivity: 3 });
   });
 
   it("rejects a foreign signer before hardening", async () => {
@@ -138,11 +144,61 @@ describe("secure-boot OTP state", () => {
     expect(state.problems.join(" ")).toMatch(/missing DEVK or MKEK|chaff/);
   });
 
-  it("accepts only the exact page-58 runtime lock policy", async () => {
-    const locked = new FakeOtpUsb();
-    locked.setRaw(0xff5, [0x3c3c3c]);
-    await expect(readSecureBootOtpState(locked as unknown as USBDevice)).resolves.toMatchObject({ page58: "locked", consistent: true });
+  it.each([0x3c3c3c, 0x3d3d3d, 0x3d3d3c, 0x3d3c3c, 0x3c3c00])("accepts the page-58 lock %i and does not read the page", async (lock) => {
+    const usb = new FakeOtpUsb();
+    usb.setRaw(0xff5, [lock]);
+    usb.blockedPages.add(58);
+    await expect(readSecureBootOtpState(usb as unknown as USBDevice)).resolves.toMatchObject({ page58: "locked", consistent: true });
+  });
 
+  it("reports an unknown policy that blocks the page", async () => {
+    const usb = new FakeOtpUsb();
+    usb.setRaw(0xff5, [0x303030]);
+    usb.blockedPages.add(58);
+    const state = await readSecureBootOtpState(usb as unknown as USBDevice);
+    expect(state).toMatchObject({ page58: "locked", consistent: false });
+    expect(state.problems).toContain("Page 58 has an unknown lock policy.");
+  });
+
+  it("uses the highest programmed bit as the rollback floor", async () => {
+    const usb = new FakeOtpUsb();
+    usb.setRaw(0x4e, [0b10111, 0b10111, 0b10111]);
+    await expect(readSecureBootOtpState(usb as unknown as USBDevice)).resolves.toMatchObject({ bootVersion: 5 });
+    usb.setRaw(0x51, [1, 1, 1]);
+    await expect(readSecureBootOtpState(usb as unknown as USBDevice)).resolves.toMatchObject({ bootVersion: 25 });
+  });
+
+  it("adds the missing debug bit to a device from an earlier version", async () => {
+    const usb = new FakeOtpUsb();
+    trustSlotZero(usb, new Uint8Array(32).fill(0x11));
+    usb.setRaw(0x40, Array(8).fill(0x75));
+    const state = await hardenSecureBoot(usb as unknown as USBDevice, "11".repeat(32));
+    expect(state).toMatchObject({ secureBootEnabled: true, secureDebugDisabled: true });
+    expect(Array.from(usb.raw.slice(0x40, 0x48))).toEqual(Array(8).fill(0x77));
+  });
+
+  it("does not write hardening bits after the page-1 lock", async () => {
+    const usb = new FakeOtpUsb();
+    trustSlotZero(usb, new Uint8Array(32).fill(0x11));
+    usb.setRaw(0x40, Array(8).fill(0x75));
+    usb.setRaw(0xf83, [0x141414]);
+    usb.setRaw(0xf85, [0x141414]);
+    expect(isHardeningBlocked(await readSecureBootOtpState(usb as unknown as USBDevice))).toBe(true);
+    await expect(hardenSecureBoot(usb as unknown as USBDevice, "11".repeat(32))).rejects.toThrow(/page 1 is locked/);
+    expect(Array.from(usb.raw.slice(0x40, 0x48))).toEqual(Array(8).fill(0x75));
+  });
+
+  it("locks the key pages only after complete hardening", async () => {
+    const usb = new FakeOtpUsb();
+    trustSlotZero(usb, new Uint8Array(32).fill(0x11));
+    usb.setRaw(0x40, Array(8).fill(0x75));
+    await expect(lockSecureBootPages(usb as unknown as USBDevice, "11".repeat(32))).rejects.toThrow(/hardening/);
+    expect(usb.raw[0xf83]).toBe(0);
+    usb.setRaw(0x40, Array(8).fill(0x77));
+    await expect(lockSecureBootPages(usb as unknown as USBDevice, "11".repeat(32))).resolves.toMatchObject({ pagesLocked: true });
+  });
+
+  it("rejects a foreign page-58 lock policy", async () => {
     const foreign = new FakeOtpUsb();
     foreign.setRaw(0xff5, [1]);
     const state = await readSecureBootOtpState(foreign as unknown as USBDevice);

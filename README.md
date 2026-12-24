@@ -11,8 +11,8 @@ A web app for downloading, signing, and flashing [RS-Key](https://github.com/The
 - Verify the GitHub immutable-release attestation in the browser, and optionally also in the Worker.
 - Verify firmware SHA-256 before downloading or flashing.
 - Compare a local UF2 SHA-256 with all official release assets.
-- Create per-device signed UF2 files.
-- Follow a guided Secure Boot and OTP provisioning flow.
+- Sign firmware with a key for each device and flash it on devices with Secure Boot.
+- Set up Secure Boot step by step, in the order of the RS-Key production guide. The page reads the device and shows the next step.
 
 Flashing requires a desktop Chromium browser on HTTPS or localhost. Firmware download and UF2 signing remain available without WebUSB.
 

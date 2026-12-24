@@ -39,6 +39,8 @@ export interface ReleaseManifestLoadResult {
   manifest: ReleaseManifest;
   directGitHub: boolean;
   directFallback: boolean;
+  /** Why GitHub did not answer, although the user selected it. The manifest is then from the flasher API. */
+  directError?: string;
 }
 
 export async function resolveReleaseManifest(
@@ -47,7 +49,14 @@ export async function resolveReleaseManifest(
   loadDirect: () => Promise<ReleaseManifest>,
 ): Promise<ReleaseManifestLoadResult> {
   if (useDirectGitHub) {
-    return { manifest: await loadDirect(), directGitHub: true, directFallback: false };
+    try {
+      return { manifest: await loadDirect(), directGitHub: true, directFallback: false };
+    } catch (reason) {
+      const directError = reason instanceof Error ? reason.message : "GitHub is not available.";
+      // If both sources fail, the user selected GitHub, so its error is the useful one.
+      const manifest = await loadProxy().catch(() => { throw new Error(directError); });
+      return { manifest, directGitHub: false, directFallback: false, directError };
+    }
   }
 
   const cachedManifest = await loadProxy();
@@ -209,13 +218,20 @@ export function recommendVariant(
   return "default";
 }
 
-const GEOMETRY_VARIANTS = new Set(["2mb", "16mb", "display"]);
+/** Release images for one product. They are not profiles, because other boards cannot use them. */
+export const PRODUCT_VARIANTS: readonly string[] = ["romu", "token2-pico"];
 
+const PROFILES = new Set([
+  "default", "pqc", "fips", "fips-pqc", "strong-pin", "strong-pin-pqc",
+  "always-uv", "always-uv-pqc", "strict-up", "strict-up-pqc", "strict-config",
+]);
+
+/** The profiles for boards with 4 MB. An unknown variant can be for a different board, so it is not in the list. */
 export function firmwareProfiles(assets: FirmwareAsset[]): string[] {
   return assets
     .map((asset) => asset.variant)
     .filter((variant, index, variants) =>
-      !GEOMETRY_VARIANTS.has(variant) && !variant.startsWith("board-") && variants.indexOf(variant) === index,
+      PROFILES.has(variant) && variants.indexOf(variant) === index,
     );
 }
 
@@ -234,6 +250,8 @@ const VARIANT_LABELS: Record<string, string> = {
   "strict-up": "Strict touch policy",
   "strict-up-pqc": "Strict touch + post-quantum",
   "strict-config": "Strict configuration writes",
+  romu: "Bitmerse Romu",
+  "token2-pico": "Token2 Pico",
   "board-waveshare-one": "Waveshare RP2350-One",
   "board-tenstar-usb": "Tenstar RP2350 USB",
   "board-seeed-xiao": "Seeed XIAO RP2350",

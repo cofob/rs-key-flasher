@@ -33,6 +33,19 @@ describe("release manifest source fallback", () => {
     });
   });
 
+  it("uses the flasher API when the selected GitHub API fails", async () => {
+    const current = manifest(false);
+    const limited = async () => { throw new Error("rate limit"); };
+
+    await expect(resolveReleaseManifest(true, async () => current, limited)).resolves.toEqual({
+      manifest: current,
+      directGitHub: false,
+      directFallback: false,
+      directError: "rate limit",
+    });
+    await expect(resolveReleaseManifest(true, async () => { throw new Error("offline"); }, limited)).rejects.toThrow("rate limit");
+  });
+
   it("does not contact GitHub when the flasher API data is current", async () => {
     const current = manifest(false);
     const loadDirect = vi.fn(async () => manifest(false));
