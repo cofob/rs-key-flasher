@@ -2,7 +2,7 @@
   "name": "rs-key-flasher",
   "version": "0.1.0",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "AGPL-3.0-only",
   "engines": {
     "node": ">=24.11.0"
   },
@@ -23,8 +23,6 @@
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
-    "@cofob2/design-system-css": "0.6.0",
-    "@cofob2/design-system-react": "0.6.0",
     "@noble/curves": "2.3.0",
     "@scure/bip39": "2.3.0",
     "asn1js": "3.0.10",

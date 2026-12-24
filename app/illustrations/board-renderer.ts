@@ -71,18 +71,18 @@ void main() {
   result = vec4(min(color, 1.0), 1.0);
 }`;
 
-/** Reads design tokens as sRGB. The canvas converts each color format that CSS supports. */
-function readColors(element: Element): Record<"accent" | "success" | "danger" | "canvas", Rgb> {
+/** Reads color tokens as sRGB. The canvas converts each color format that CSS supports. */
+function readColors(element: Element): Record<"accent" | "success" | "danger" | "surface", Rgb> {
   const context = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
   const style = getComputedStyle(element);
   const read = (name: string): Rgb => {
     if (!context) return [0.2, 0.6, 0.8];
-    context.fillStyle = style.getPropertyValue(`--cf-color-${name}`).trim();
+    context.fillStyle = style.getPropertyValue(`--${name}`).trim();
     context.fillRect(0, 0, 1, 1);
     const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
     return [r / 255, g / 255, b / 255];
   };
-  return { accent: read("accent"), success: read("success"), danger: read("danger"), canvas: read("canvas") };
+  return { accent: read("brand"), success: read("success"), danger: read("danger"), surface: read("surface") };
 }
 
 function createProgram(gl: WebGL2RenderingContext): WebGLProgram {
@@ -161,7 +161,7 @@ export function createBoardRenderer(host: HTMLElement, onLost: () => void): Boar
     // The button goes down together with the arrow in the drawing of the connection.
     const press = activity === "idle" && !reducedMotion.matches ? bootPress(seconds * 1000) : 0;
     const ledColor = activity === "done" ? colors.success : activity === "error" ? colors.danger : colors.accent;
-    const dark = colors.canvas[0] + colors.canvas[1] + colors.canvas[2] < 1.5;
+    const dark = colors.surface[0] + colors.surface[1] + colors.surface[2] < 1.5;
 
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -233,13 +233,12 @@ export function createBoardRenderer(host: HTMLElement, onLost: () => void): Boar
   canvas.addEventListener("pointercancel", release, { signal });
   canvas.addEventListener("webglcontextlost", onLost, { signal });
   reducedMotion.addEventListener("change", request, { signal });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", rebuild, { signal });
 
   host.appendChild(canvas);
   rebuild();
   resize.observe(canvas);
   intersection.observe(host);
-  theme.observe(document.documentElement, { attributes: true });
+  theme.observe(document.documentElement, { attributeFilter: ["data-theme"] });
 
   return {
     setModel(next) {

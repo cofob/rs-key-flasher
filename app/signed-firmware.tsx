@@ -1,24 +1,13 @@
 "use client";
 
-import {
-  Alert,
-  Button,
-  Code,
-  DescriptionList,
-  Disclosure,
-  FormatBytes,
-  Inline,
-  Link,
-  NumberField,
-  Prose,
-  Stack,
-  Switch,
-  Text,
-} from "@cofob2/design-system-react";
 import { Download, Usb } from "lucide-react";
+import { formatBytes } from "../lib/format";
 import { MAX_ROLLBACK_VERSION, rollbackRange } from "../lib/provisioning";
 import type { FirmwareAsset } from "../lib/releases";
 import { RS_KEY_DOCS } from "./docs-links";
+import { Button, Checkbox, ExternalLink, NumberField } from "./ui/controls";
+import { Copyable, Details, Facts } from "./ui/data";
+import { Notice } from "./ui/feedback";
 import type { SecureBoot } from "./use-secure-boot";
 
 interface SignedFirmwareProps {
@@ -32,12 +21,12 @@ export function SignedFirmware({ secureBoot, asset, busy, webUsb }: SignedFirmwa
   const { key, otp, signed, signProblem, versionProblem, rollbackVersion } = secureBoot;
   const range = otp ? rollbackRange(otp.bootVersion) : { min: 1, max: MAX_ROLLBACK_VERSION };
   return (
-    <Stack gap="md" align="start">
-      <Switch
+    <div className="stack">
+      <Checkbox
         label="Add a rollback version"
         description={otp?.rollbackRequired
           ? "This device requires it."
-          : <>Only for devices with anti-rollback. The first start can make it permanent. <Link href={RS_KEY_DOCS.antiRollback} external>About anti-rollback</Link></>}
+          : <>Only for devices with anti-rollback. The first start can make it permanent. <ExternalLink href={RS_KEY_DOCS.antiRollback}>About anti-rollback</ExternalLink></>}
         checked={rollbackVersion !== null}
         disabled={busy || Boolean(otp?.rollbackRequired && rollbackVersion !== null)}
         onCheckedChange={(checked) => secureBoot.setRollbackVersion(checked ? range.min : null)}
@@ -51,48 +40,40 @@ export function SignedFirmware({ secureBoot, asset, busy, webUsb }: SignedFirmwa
           max={range.max}
           value={rollbackVersion}
           disabled={busy}
-          onValueChange={(value) => { if (value !== null) secureBoot.setRollbackVersion(value); }}
+          onValueChange={secureBoot.setRollbackVersion}
         />
       )}
       {!signed && (
         <>
           <Button disabled={busy || Boolean(signProblem)} onClick={() => void secureBoot.sign()}>Sign firmware</Button>
-          {signProblem && <Text size="sm" tone="muted">{signProblem}</Text>}
+          {signProblem && <p className="note">{signProblem}</p>}
         </>
       )}
       {signed && key && (
         <>
-          <DescriptionList
-            divided
-            layout="side-by-side"
+          <Facts
             items={[
-              { term: "File", description: <Code>{signed.filename}</Code> },
-              { term: "Size", description: <FormatBytes value={signed.bytes.length} /> },
-              { term: "SHA-256", description: <Code copyable>{signed.sha256}</Code> },
-              { term: "Rollback version", description: signed.rollbackVersion ?? "None" },
+              { term: "File", value: <code>{signed.filename}</code> },
+              { term: "Size", value: formatBytes(signed.bytes.length) },
+              { term: "SHA-256", value: <Copyable value={signed.sha256} name="SHA-256" /> },
+              { term: "Rollback version", value: signed.rollbackVersion ?? "None" },
             ]}
           />
-          <Inline gap="sm">
-            <Button startIcon={Usb} disabled={!webUsb || busy} onClick={() => void secureBoot.flashSigned()}>
-              Flash signed firmware
-            </Button>
-            <Button variant="secondary" startIcon={Download} disabled={busy} onClick={secureBoot.downloadSigned}>
-              Download signed UF2
-            </Button>
-          </Inline>
-          <Disclosure heading="Flash without this page">
-            <Stack gap="md">
-              <Prose>
-                <ol>
-                  <li>Hold BOOTSEL while you connect the device.</li>
-                  <li>Copy the signed UF2 to the <Code>RP2350</Code> drive, or run <Code>picotool load -v -x {asset ? signed.filename : "firmware.uf2"}</Code>.</li>
-                </ol>
-              </Prose>
-              <Alert tone="warning">Do not run <Code>picotool seal</Code> on this file. It is already signed.</Alert>
-            </Stack>
-          </Disclosure>
+          <div className="actions">
+            <Button icon={Usb} disabled={!webUsb || busy} onClick={() => void secureBoot.flashSigned()}>Flash signed firmware</Button>
+            <Button kind="plain" icon={Download} disabled={busy} onClick={secureBoot.downloadSigned}>Download signed UF2</Button>
+          </div>
+          <Details heading="Flash without this page">
+            <div className="stack">
+              <ol className="instructions">
+                <li>Hold BOOTSEL while you connect the device.</li>
+                <li>Copy the signed UF2 to the <code>RP2350</code> drive, or run <code>picotool load -v -x {asset ? signed.filename : "firmware.uf2"}</code>.</li>
+              </ol>
+              <Notice tone="warning">Do not run <code>picotool seal</code> on this file. It is already signed.</Notice>
+            </div>
+          </Details>
         </>
       )}
-    </Stack>
+    </div>
   );
 }

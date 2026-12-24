@@ -114,4 +114,7 @@ Secure Boot and OTP changes can be permanent. Read the warnings in the app befor
 
 ## License
 
-[cofob.dev License](https://cofob.dev/license/)
+Copyright © 2026 cofob (Egor Ternovoi) and RS-Key contributors. Licensed under [AGPL-3.0-only](LICENSE).
+
+- The logo and the base of the styles come from the [RS-Key landing page](https://github.com/RS-Key/landing) and the [WebAuthn playground](https://github.com/RS-Key/demo), AGPL-3.0-only.
+- [Geist](public/fonts/geist-LICENSE.txt) and [Geist Mono](public/fonts/geist-mono-LICENSE.txt) are distributed under the SIL Open Font License 1.1.

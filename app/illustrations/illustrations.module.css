@@ -12,10 +12,10 @@
 /* The board turns in the empty space of the card above and below the frame. */
 .scene canvas {
   position: absolute;
-  inset-block-start: calc(-1 * var(--cf-space-8));
+  inset-block-start: calc(-1 * 2rem);
   inset-inline-start: 0;
   inline-size: 100%;
-  block-size: calc(100% + var(--cf-space-8) + var(--cf-space-4));
+  block-size: calc(100% + 2rem + 1rem);
   cursor: grab;
   touch-action: pan-y;
 }
@@ -26,31 +26,31 @@
 
 .drawing {
   fill: none;
-  stroke: var(--cf-color-accent);
+  stroke: var(--blue);
   stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .quiet {
-  stroke: var(--cf-color-border-strong);
+  stroke: var(--edge-hover);
 }
 
 .paper {
-  fill: var(--cf-color-surface);
+  fill: var(--control);
 }
 
 .tint {
-  fill: var(--cf-color-accent-soft);
+  fill: color-mix(in srgb, var(--blue) 16%, var(--surface));
 }
 
 .solid {
-  fill: var(--cf-color-accent);
+  fill: var(--blue);
   stroke: none;
 }
 
 .gap {
-  fill: var(--cf-color-canvas);
+  fill: var(--surface);
   stroke: none;
 }
 
@@ -59,21 +59,21 @@
 }
 
 .success {
-  fill: var(--cf-color-success);
+  fill: var(--success);
   stroke: none;
 }
 
 .danger {
-  fill: var(--cf-color-danger);
+  fill: var(--danger);
   stroke: none;
 }
 
 .mark {
-  stroke: var(--cf-color-canvas);
+  stroke: var(--surface);
 }
 
 .label {
-  fill: var(--cf-color-text-strong);
+  fill: var(--ink);
   stroke: none;
   font-size: 15px;
   font-weight: 700;
@@ -82,19 +82,19 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .press {
-    animation: press 5s var(--cf-ease-standard) infinite;
+    animation: press 5s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 
   .pressLeft {
-    animation: press-left 5s var(--cf-ease-standard) infinite;
+    animation: press-left 5s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 
   .plug {
-    animation: plug 5s var(--cf-ease-standard) infinite;
+    animation: plug 5s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 
   .pressUp {
-    animation: press-up 5s var(--cf-ease-standard) infinite;
+    animation: press-up 5s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 
   .far {
@@ -102,7 +102,7 @@
   }
 
   .plugUp {
-    animation: plug-up 5s var(--cf-ease-standard) infinite;
+    animation: plug-up 5s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 
   .data {
@@ -111,7 +111,7 @@
   }
 
   .bounce {
-    animation: bounce 3s var(--cf-ease-standard) infinite;
+    animation: bounce 3s cubic-bezier(0.2, 0, 0, 1) infinite;
   }
 }
 

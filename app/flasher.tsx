@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, BlueLine, Button, Inline, Link, Select, Spinner, Stack, StatusIndicator, Switch, Text } from "@cofob2/design-system-react";
-import { ExternalLink } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { createReleaseAttestationLoader, RS_KEY_REPOSITORY_URL } from "../lib/release-attestation";
 import {
   firmwareAssets,
@@ -13,6 +12,8 @@ import {
 } from "../lib/releases";
 import { RS_KEY_DOCS } from "./docs-links";
 import { FirmwareWorkbench } from "./firmware-workbench";
+import { Button, Checkbox, ExternalLink, Select } from "./ui/controls";
+import { Notice } from "./ui/feedback";
 
 type AttestationCheck = { status: "pending" | "verified" | "failed"; error?: string };
 
@@ -31,35 +32,26 @@ interface ReleaseCatalogProps {
 }
 
 function ReleaseCheck({ attestation }: { attestation: AttestationCheck }) {
-  if (attestation.status === "pending") {
-    return (
-      <Inline gap="sm" align="center">
-        <Spinner size="sm" label="Verifying the release" />
-        <Text as="span" size="sm" tone="muted">Verifying the release…</Text>
-      </Inline>
-    );
-  }
+  if (attestation.status === "pending") return <p className="status" role="status">Verifying the release…</p>;
   if (attestation.status === "verified") {
-    return <StatusIndicator tone="success">Release verified</StatusIndicator>;
+    return <p className="status success" role="status"><ShieldCheck aria-hidden />Release verified</p>;
   }
   return (
-    <Alert tone="danger" title="The release could not be verified">
+    <Notice tone="danger" title="The release could not be verified">
       {attestation.error || "Do not flash this release."}
-    </Alert>
+    </Notice>
   );
 }
 
 function RollbackAdvice({ reason }: { reason?: string }) {
   return (
-    <Alert tone="warning" title="This release recommends a higher rollback version">
-      <Stack gap="sm">
-        {reason && <Text>{reason}</Text>}
-        <Text>
-          If your device uses anti-rollback, sign this release with the version of the device plus 1. The change is
-          permanent. <Link href={RS_KEY_DOCS.antiRollback} external>About anti-rollback</Link>
-        </Text>
-      </Stack>
-    </Alert>
+    <Notice tone="warning" title="This release recommends a higher rollback version">
+      {reason && <p>{reason}</p>}
+      <p>
+        If your device uses anti-rollback, sign this release with the version of the device plus 1. The change is
+        permanent. <ExternalLink href={RS_KEY_DOCS.antiRollback}>About anti-rollback</ExternalLink>
+      </p>
+    </Notice>
   );
 }
 
@@ -74,39 +66,24 @@ export function ReleaseCatalog({
   onPrereleasesChange,
 }: ReleaseCatalogProps) {
   return (
-    <Stack gap="md">
+    <>
       <Select
         label="Release"
         value={release?.tag || releaseTag}
         disabled={!releases.length}
-        onChange={(event) => onReleaseChange(event.target.value)}
-      >
-        {!releases.length && <option value="">{loading ? "Loading releases…" : "No releases"}</option>}
-        {releases.map((item) => (
-          <option key={item.tag} value={item.tag}>
-            {item.tag}{item.prerelease ? " (prerelease)" : ""}
-          </option>
-        ))}
-      </Select>
-      {attestation && <ReleaseCheck attestation={attestation} />}
-      <Switch
-        label="Show prereleases"
-        checked={showPrereleases}
-        onCheckedChange={onPrereleasesChange}
+        options={releases.length
+          ? releases.map(({ tag, prerelease }) => ({ value: tag, label: prerelease ? `${tag} (prerelease)` : tag }))
+          : [{ value: "", label: loading ? "Loading releases…" : "No releases" }]}
+        onValueChange={onReleaseChange}
       />
+      {attestation && <ReleaseCheck attestation={attestation} />}
+      <Checkbox label="Show prereleases" checked={showPrereleases} onCheckedChange={onPrereleasesChange} />
       {release && (
-        <Button
-          variant="secondary"
-          fullWidth
-          endIcon={ExternalLink}
-          href={`${RS_KEY_REPOSITORY_URL}/releases/tag/${encodeURIComponent(release.tag)}`}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Release on GitHub
-        </Button>
+        <p className="note">
+          <ExternalLink href={`${RS_KEY_REPOSITORY_URL}/releases/tag/${encodeURIComponent(release.tag)}`}>Release on GitHub</ExternalLink>
+        </p>
       )}
-    </Stack>
+    </>
   );
 }
 
@@ -237,7 +214,7 @@ export function Flasher() {
   return (
     <FirmwareWorkbench
       page="releases"
-      title={<>Flash <BlueLine>RS-Key</BlueLine></>}
+      title={<>Flash <span>RS-Key</span></>}
       description="Install RS-Key firmware on an RP2350 device over USB."
       remoteLabel="Release"
       guided
@@ -249,25 +226,25 @@ export function Flasher() {
       officialComparisonFailed={officialComparisonFailed}
       notices={[
         releaseError && (
-          <Alert key="error" tone="danger" title="Could not load the releases">
-            <Stack gap="sm" align="start">
-              <Text>{releaseError}</Text>
-              <Button size="sm" variant="secondary" onClick={() => load(Boolean(request?.preferGitHub))}>Try again</Button>
-            </Stack>
-          </Alert>
+          <Notice key="error" tone="danger" title="Could not load the releases">
+            <p>{releaseError}</p>
+            <div className="actions">
+              <Button small kind="plain" onClick={() => load(Boolean(request?.preferGitHub))}>Try again</Button>
+            </div>
+          </Notice>
         ),
         directError && (
-          <Alert key="direct" tone="warning" title="The releases come from this site">{directError}</Alert>
+          <Notice key="direct" tone="warning" title="The releases come from this site">{directError}</Notice>
         ),
         directFallback && (
-          <Alert key="fallback" tone="info" title="The release list comes from GitHub">
+          <Notice key="fallback" tone="info" title="The release list comes from GitHub">
             The list on this site was old. Firmware downloads still come from this site.
-          </Alert>
+          </Notice>
         ),
         manifest?.stale && (
-          <Alert key="stale" tone="warning" title="The release list can be old">
+          <Notice key="stale" tone="warning" title="The release list can be old">
             GitHub is not available. New releases can be missing.
-          </Alert>
+          </Notice>
         ),
       ]}
       catalog={(
@@ -284,8 +261,7 @@ export function Flasher() {
       )}
       signingNotice={release?.antiRollbackEpoch && <RollbackAdvice reason={release.antiRollbackEpoch.reason} />}
       footerControls={(
-        <Switch
-          size="sm"
+        <Checkbox
           label="Load from GitHub directly"
           checked={request?.preferGitHub ?? false}
           onCheckedChange={load}

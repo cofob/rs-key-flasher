@@ -1,37 +1,10 @@
 "use client";
 
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { VIEWPORT_QUERIES } from "@cofob2/design-system-css";
-import {
-  Alert,
-  AppShell,
-  Button,
-  Code,
-  Container,
-  DescriptionList,
-  Disclosure,
-  FileUpload,
-  Footer,
-  FormatBytes,
-  Grid,
-  Heading,
-  Inline,
-  Link,
-  Navbar,
-  Section,
-  SegmentedControl,
-  Select,
-  SkipLink,
-  Split,
-  Stack,
-  Tabs,
-  Text,
-  ThemeToggle,
-  useMediaQuery,
-} from "@cofob2/design-system-react";
 import { Download, Usb } from "lucide-react";
 import { downloadVerifiedAsset, sha256Hex } from "../lib/assets";
 import { downloadFile } from "../lib/download";
+import { formatBytes } from "../lib/format";
 import { readSecureBootOtpState } from "../lib/otp";
 import { flashUf2, hasWebUsb, requestPicobootDevice } from "../lib/picoboot";
 import { RS_KEY_RELEASES_URL } from "../lib/release-attestation";
@@ -55,7 +28,14 @@ import { OperationStatus } from "./operation-status";
 import { SecureBootSetup } from "./secure-boot-setup";
 import { SignedFirmware } from "./signed-firmware";
 import { SigningKey } from "./signing-key";
-import { StepCard } from "./step-card";
+import { Step } from "./step";
+import { Button, Choice, ExternalLink, Select } from "./ui/controls";
+import { Copyable, Details, Facts } from "./ui/data";
+import { Notice } from "./ui/feedback";
+import { FileUpload } from "./ui/file-upload";
+import { SiteFooter } from "./ui/site-footer";
+import { SiteHeader, type Page } from "./ui/site-header";
+import { Tabs } from "./ui/tabs";
 import { flashReport, useOperation } from "./use-operation";
 import { useSecureBoot } from "./use-secure-boot";
 
@@ -71,7 +51,7 @@ const BOARDS = [
 class SecureBootActive extends Error {}
 
 export interface FirmwareWorkbenchProps {
-  page: "releases" | "previews";
+  page: Page;
   title: ReactNode;
   description: string;
   remoteLabel: string;
@@ -80,7 +60,7 @@ export interface FirmwareWorkbenchProps {
   /** Asks about the board before it shows the complete list of files. */
   guided?: boolean;
   catalog: ReactNode;
-  /** Alerts above the steps. Empty values are ignored. */
+  /** Messages above the steps. Empty values are ignored. */
   notices?: ReactNode[];
   /** Advice for devices that need signed firmware. */
   signingNotice?: ReactNode;
@@ -129,7 +109,7 @@ export function FirmwareWorkbench({
   footerControls,
 }: FirmwareWorkbenchProps) {
   const [source, setSource] = useState("remote");
-  const [localFiles, setLocalFiles] = useState<readonly File[]>([]);
+  const [localFile, setLocalFile] = useState<File | null>(null);
   const [local, setLocal] = useState<{ asset: LocalFirmwareAsset; bytes: Uint8Array } | null>(null);
   const [localError, setLocalError] = useState("");
   const [board, setBoard] = useState("4");
@@ -137,7 +117,6 @@ export function FirmwareWorkbench({
   const [fileVariant, setFileVariant] = useState("default");
   const [tab, setTab] = useState("flash");
   const [webUsb, setWebUsb] = useState(true);
-  const wideScreen = useMediaQuery(VIEWPORT_QUERIES.md, true);
   const operation = useOperation();
   const { busy } = operation;
 
@@ -173,13 +152,13 @@ export function FirmwareWorkbench({
 
   const secureBoot = useSecureBoot({ asset, bytes: isLocal ? local?.bytes : undefined, trusted, directGitHub }, operation);
 
-  async function chooseLocalFile(files: readonly File[]): Promise<void> {
-    setLocalFiles(files);
+  async function chooseLocalFile(file: File | null): Promise<void> {
+    setLocalFile(file);
     setLocal(null);
     setLocalError("");
-    if (!files[0]) return;
+    if (!file) return;
     try {
-      setLocal(await readLocalFirmware(files[0]));
+      setLocal(await readLocalFirmware(file));
     } catch (reason) {
       setLocalError(reason instanceof Error ? reason.message : "Could not read the file.");
     }
@@ -214,39 +193,41 @@ export function FirmwareWorkbench({
     <OperationStatus
       state={operation.state}
       errorAction={(error) => error instanceof SecureBootActive && (
-        <Inline>
-          <Button size="sm" variant="secondary" onClick={() => {
+        <div className="actions">
+          <Button small kind="plain" onClick={() => {
             operation.clear();
             setTab("signed");
           }}>
             Go to Signed flash
           </Button>
-        </Inline>
+        </div>
       )}
     />
   );
 
-  const alerts = [
+  const messages = [
     ...notices,
-    !webUsb ? (
-      <Alert key="browser" tone="warning" title="This browser cannot flash a device">
+    webUsb ? (
+      <Notice key="screen" tone="info" className="narrow-only" title="Use a computer to flash a device">
+        You can still download and sign firmware here.
+      </Notice>
+    ) : (
+      <Notice key="browser" tone="warning" title="This browser cannot flash a device">
         Use Chrome, Edge, or another Chromium browser on a computer. You can still download and sign firmware here.
-      </Alert>
-    ) : !wideScreen && (
-      <Alert key="screen" tone="info" title="Use a computer to flash a device">You can still download and sign firmware here.</Alert>
+      </Notice>
     ),
-  ].filter(Boolean);
+  ];
 
   const details = asset && (
-    <Disclosure heading="File details">
-      <DescriptionList
+    <Details heading="File details">
+      <Facts
         items={[
-          { term: "File", description: <Code>{asset.name}</Code> },
-          { term: "Size", description: <FormatBytes value={asset.size} /> },
-          { term: "SHA-256", description: <Code copyable>{asset.sha256}</Code> },
+          { term: "File", value: <code>{asset.name}</code> },
+          { term: "Size", value: formatBytes(asset.size) },
+          { term: "SHA-256", value: <Copyable value={asset.sha256} name="SHA-256" /> },
         ]}
       />
-    </Disclosure>
+    </Details>
   );
 
   const activity: Activity = !operation.state ? "idle"
@@ -257,12 +238,11 @@ export function FirmwareWorkbench({
   const boardScene = <BoardScene model={model} activity={activity} />;
   // The setup has its own step numbers and illustrations.
   const numbered = tab !== "setup";
-  const firmwareCard = (
-    <StepCard number={numbered ? 1 : undefined} title="Firmware" illustration={numbered && guided && <FirmwareDrawing verified={Boolean(asset) && (isLocal ? Boolean(officialMatch) : remoteTrusted)} />}>
-      <SegmentedControl
+  const firmwareStep = (
+    <Step number={numbered ? 1 : undefined} title="Firmware" illustration={numbered && guided && <FirmwareDrawing verified={Boolean(asset) && (isLocal ? Boolean(officialMatch) : remoteTrusted)} />}>
+      <Choice
         label="Firmware source"
-        labelHidden
-        fullWidth={guided}
+        wide={guided}
         disabled={busy}
         value={source}
         onValueChange={setSource}
@@ -275,35 +255,35 @@ export function FirmwareWorkbench({
             hint="The file stays in this browser."
             accept=".uf2"
             disabled={busy}
-            files={localFiles}
+            file={localFile}
             error={localError || undefined}
-            onFilesChange={(files) => void chooseLocalFile(files)}
+            onFileChange={(file) => void chooseLocalFile(file)}
           />
           {local && officialMatch && (
-            <Alert tone="success" title="Official firmware">
+            <Notice tone="success" title="Official firmware">
               This file is {officialMatch.asset.name} from release {officialMatch.tag}.
-            </Alert>
+            </Notice>
           )}
           {local && officialComparisonReady && !officialMatch && (
-            <Alert tone="warning" title="This file is not from an official release">
+            <Notice tone="warning" title="This file is not from an official release">
               Flash it only if you trust its source. You can also use an{" "}
-              <Link href={RS_KEY_RELEASES_URL} external>official release</Link>.
-            </Alert>
+              <ExternalLink href={RS_KEY_RELEASES_URL}>official release</ExternalLink>.
+            </Notice>
           )}
           {local && officialComparisonFailed && (
-            <Alert tone="warning" title="Could not compare the file with the official releases">
+            <Notice tone="warning" title="Could not compare the file with the official releases">
               Flash it only if you trust its source.
-            </Alert>
+            </Notice>
           )}
         </>
       ) : catalog}
-    </StepCard>
+    </Step>
   );
 
-  const boardCard = (
-    <StepCard number={numbered ? 2 : undefined} title={guided ? "Board" : "File"} illustration={numbered && boardScene}>
+  const boardStep = (
+    <Step number={numbered ? 2 : undefined} title={guided ? "Board" : "File"} illustration={numbered && boardScene}>
       {isLocal ? (
-        <Text tone="muted">Check that the file is for your board and its flash size.</Text>
+        <p className="text">Check that the file is for your board and its flash size.</p>
       ) : (
         <>
           {guided && (
@@ -313,7 +293,7 @@ export function FirmwareWorkbench({
               value={board}
               disabled={busy}
               options={boards}
-              onChange={(event) => setBoard(event.target.value)}
+              onValueChange={setBoard}
             />
           )}
           {!byBoard && (
@@ -322,7 +302,7 @@ export function FirmwareWorkbench({
               value={effectiveFileVariant}
               disabled={!assets.length || busy}
               options={assets.map((item) => ({ value: item.variant, label: variantLabel(item.variant) }))}
-              onChange={(event) => setFileVariant(event.target.value)}
+              onValueChange={setFileVariant}
             />
           )}
           {byBoard && board === "4" && profiles.length > 1 && (
@@ -331,63 +311,57 @@ export function FirmwareWorkbench({
               value={effectiveProfile}
               disabled={busy}
               options={profiles.map((item) => ({ value: item, label: variantLabel(item) }))}
-              onChange={(event) => setProfile(event.target.value)}
+              onValueChange={setProfile}
             />
           )}
           {!asset && assets.length > 0 && (
-            <Alert tone="warning" title="No firmware for this board">Choose another release or another board.</Alert>
+            <Notice tone="warning" title="No firmware for this board">Choose another release or another board.</Notice>
           )}
         </>
       )}
       {details}
-    </StepCard>
+    </Step>
   );
 
-  const flashCard = (
-    <StepCard number={3} title="Flash" illustration={guided && <ConnectDrawing model={model} activity={activity} />}>
+  const flashStep = (
+    <Step number={3} title="Flash" illustration={guided && <ConnectDrawing model={model} activity={activity} />}>
       <BootselSteps model={model} />
-      <Button fullWidth startIcon={Usb} disabled={!webUsb || !asset || !trusted || busy} onClick={() => void flash()}>
+      <Button wide icon={Usb} disabled={!webUsb || !asset || !trusted || busy} onClick={() => void flash()}>
         Connect and flash
       </Button>
       {!isLocal && (
-        <Button
-          fullWidth
-          variant="secondary"
-          startIcon={Download}
-          disabled={!asset || !trusted || busy}
-          onClick={() => void download()}
-        >
+        <Button wide kind="plain" icon={Download} disabled={!asset || !trusted || busy} onClick={() => void download()}>
           Download UF2
         </Button>
       )}
       {status}
-    </StepCard>
+    </Step>
   );
 
   // The list of builds needs the full width. The list of releases is one field.
   const chooseFirmware = guided
-    ? <Grid columns={2} minColumnWidth="18rem" gap="lg">{firmwareCard}{boardCard}</Grid>
-    : <Stack gap="lg">{firmwareCard}{boardCard}</Stack>;
+    ? <div className="steps two">{firmwareStep}{boardStep}</div>
+    : <div className="stack loose">{firmwareStep}<div className="ruled">{boardStep}</div></div>;
 
   const tabContent: Record<string, () => ReactNode> = {
     flash: () => guided
-      ? <Grid columns={3} minColumnWidth="18rem" gap="lg">{firmwareCard}{boardCard}{flashCard}</Grid>
-      : <Split sticky sidePosition="end" sideWidth="22rem" side={<Stack gap="lg">{boardCard}{flashCard}</Stack>}>{firmwareCard}</Split>,
+      ? <div className="steps">{firmwareStep}{boardStep}{flashStep}</div>
+      : <div className="with-side">{firmwareStep}<div><div className="side stack loose">{boardStep}{flashStep}</div></div></div>,
     signed: () => (
-      <Stack gap="lg">
-        <Text tone="muted">For devices with Secure Boot. Sign the firmware with the key of the device, then flash it.</Text>
+      <div className="stack loose">
+        <p className="text">For devices with Secure Boot. Sign the firmware with the key of the device, then flash it.</p>
         {!isLocal && signingNotice}
         {chooseFirmware}
-        <Grid columns={2} minColumnWidth="18rem" gap="lg">
-          <StepCard number={3} title="Signing key" illustration={<KeyDrawing />}>
+        <div className="steps two ruled">
+          <Step number={3} title="Signing key" illustration={<KeyDrawing />}>
             <SigningKey secureBoot={secureBoot} busy={busy} defaultSource="import" />
-          </StepCard>
-          <StepCard number={4} title="Sign and flash" illustration={<SignedDrawing />}>
+          </Step>
+          <Step number={4} title="Sign and flash" illustration={<SignedDrawing />}>
             <SignedFirmware secureBoot={secureBoot} asset={asset} busy={busy} webUsb={webUsb} />
             {status}
-          </StepCard>
-        </Grid>
-      </Stack>
+          </Step>
+        </div>
+      </div>
     ),
     setup: () => (
       <SecureBootSetup
@@ -404,60 +378,35 @@ export function FirmwareWorkbench({
   };
 
   return (
-    <AppShell width="wide">
-      <SkipLink />
-      <Navbar
-        brand="RS-Key Flasher"
-        links={[
-          { label: "Releases", href: "/", current: page === "releases" },
-          { label: "Previews", href: "/preview", current: page === "previews" },
-          { label: "API", href: "/docs" },
-        ]}
-        actions={<ThemeToggle />}
-      />
-
+    <>
+      <SiteHeader page={page} />
       <main id="main-content" tabIndex={-1}>
-        <Container>
-          <Section spacing="sm">
-            <Stack gap="lg">
-              <Stack gap="sm">
-                <Heading level={1} size="2xl">{title}</Heading>
-                <Text tone="muted">{description}</Text>
-              </Stack>
-
-              {alerts.length > 0 && <Stack gap="sm">{alerts}</Stack>}
-
-              <Tabs
-                label="Action"
-                value={tab}
-                onValueChange={(next) => {
-                  setTab(next);
-                  operation.clear();
-                }}
-                items={[
-                  { id: "flash", label: "Flash" },
-                  { id: "signed", label: "Signed flash" },
-                  { id: "setup", label: "Secure Boot setup" },
-                ].map((item) => ({ ...item, content: item.id === tab ? tabContent[item.id]() : null }))}
-              />
-            </Stack>
-          </Section>
-        </Container>
+        <div className="wrap tool">
+          <div className="eyebrow">
+            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a12 12 0 0 0-2 16M20 4a12 12 0 0 0-2 16" strokeWidth="5" /></svg>
+            Web Flasher
+          </div>
+          <h1 className="headline">{title}</h1>
+          <p className="text">{description}</p>
+          <Tabs
+            label="Action"
+            value={tab}
+            onValueChange={(next) => {
+              setTab(next);
+              operation.clear();
+            }}
+            items={[
+              { id: "flash", label: "Flash" },
+              { id: "signed", label: "Signed flash" },
+              { id: "setup", label: "Secure Boot setup" },
+            ]}
+            notices={<div className="notices">{messages}</div>}
+          >
+            {tabContent[tab]()}
+          </Tabs>
+        </div>
       </main>
-
-      <Footer
-        brand={null}
-        legal={(
-          <>
-            <Text as="span" size="sm">
-              Firmware by <Link href="https://github.com/TheMaxMur/RS-Key" external>RS-Key</Link>. Site by{" "}
-              <Link href="https://cofob.dev/" external>cofob</Link>.{" "}
-              <Link href="https://github.com/cofob/rs-key-flasher" external>Source code</Link>
-            </Text>
-            {footerControls}
-          </>
-        )}
-      />
-    </AppShell>
+      <SiteFooter>{footerControls}</SiteFooter>
+    </>
   );
 }

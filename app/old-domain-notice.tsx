@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Alert, Link } from "@cofob2/design-system-react";
 import { withoutOldDomainMarker } from "../lib/old-domain";
+import { Button } from "./ui/controls";
 
 export function OldDomainNotice() {
   const [visible, setVisible] = useState(false);
@@ -17,14 +17,14 @@ export function OldDomainNotice() {
 
   if (!visible) return null;
   return (
-    <Alert
-      variant="banner"
-      tone="warning"
-      title="This site has moved"
-      dismissLabel="Dismiss"
-      onDismiss={() => setVisible(false)}
-    >
-      The new address is <Link href="/">flash.rskey.dev</Link>. Update your bookmarks.
-    </Alert>
+    <div className="notice warning banner" role="status">
+      <div className="wrap">
+        <p>
+          <strong>This site has moved</strong>
+          The new address is <a className="link" href={location.origin}>flash.rskey.dev</a>. Update your bookmarks.
+        </p>
+        <Button kind="minor" onClick={() => setVisible(false)}>Dismiss</Button>
+      </div>
+    </div>
   );
 }

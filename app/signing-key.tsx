@@ -1,73 +1,59 @@
 "use client";
 
 import { useState } from "react";
-import {
-  Alert,
-  Button,
-  Code,
-  ConfirmDialog,
-  DescriptionList,
-  Disclosure,
-  FileUpload,
-  Inline,
-  Link,
-  SegmentedControl,
-  Stack,
-  Text,
-  Textarea,
-} from "@cofob2/design-system-react";
 import { Download } from "lucide-react";
 import { RS_KEY_DOCS } from "./docs-links";
+import { ConfirmDialog } from "./ui/confirm-dialog";
+import { Button, Choice, ExternalLink, TextArea, type ButtonKind } from "./ui/controls";
+import { Copyable, Details, Facts } from "./ui/data";
+import { Notice } from "./ui/feedback";
+import { FileUpload } from "./ui/file-upload";
 import type { SecureBoot } from "./use-secure-boot";
 
 interface KeyInputProps {
   action: string;
-  variant?: "primary" | "secondary";
+  kind?: ButtonKind;
   busy: boolean;
   onSubmit(value: string): Promise<boolean>;
 }
 
-function KeyInput({ action, variant, busy, onSubmit }: KeyInputProps) {
+function KeyInput({ action, kind, busy, onSubmit }: KeyInputProps) {
   const [value, setValue] = useState("");
-  const [files, setFiles] = useState<readonly File[]>([]);
+  const [file, setFile] = useState<File | null>(null);
   return (
-    <Stack gap="md">
+    <div className="stack">
       <FileUpload
         label="Key file"
         hint="A SEC1 PEM file or a text file with 24 words. It stays in this browser."
         accept=".pem,.txt,text/plain,application/x-pem-file"
         disabled={busy}
-        files={files}
-        onFilesChange={(next) => {
-          setFiles(next);
-          void next[0]?.text().then(setValue);
+        file={file}
+        onFileChange={(next) => {
+          setFile(next);
+          void next?.text().then(setValue);
         }}
       />
-      <Textarea
+      <TextArea
         label="Or paste the PEM or the 24 words"
         rows={3}
-        autosize
-        maxRows={8}
         spellCheck={false}
         autoComplete="off"
         disabled={busy}
         value={value}
         onChange={(event) => setValue(event.target.value)}
       />
-      <Inline>
-        <Button
-          variant={variant}
-          disabled={!value.trim() || busy}
-          onClick={() => void onSubmit(value).then((accepted) => {
-            if (!accepted) return;
-            setValue("");
-            setFiles([]);
-          })}
-        >
-          {action}
-        </Button>
-      </Inline>
-    </Stack>
+      <Button
+        kind={kind}
+        disabled={!value.trim() || busy}
+        onClick={() => void onSubmit(value).then((accepted) => {
+          if (!accepted) return;
+          setValue("");
+          setFile(null);
+        })}
+      >
+        {action}
+      </Button>
+    </div>
   );
 }
 
@@ -83,10 +69,9 @@ export function SigningKey({ secureBoot, busy, defaultSource }: SigningKeyProps)
 
   if (!key) {
     return (
-      <Stack gap="md">
-        <SegmentedControl
+      <div className="stack">
+        <Choice
           label="Key source"
-          labelHidden
           disabled={busy}
           value={source}
           onValueChange={setSource}
@@ -94,53 +79,47 @@ export function SigningKey({ secureBoot, busy, defaultSource }: SigningKeyProps)
         />
         {source === "create" ? (
           <>
-            <Text tone="muted">
+            <p className="text">
               Use a new key for each device. After Secure Boot is on, only this key can sign firmware for it.{" "}
-              <Link href={RS_KEY_DOCS.signingKeys} external>About signing keys</Link>
-            </Text>
-            <Inline>
-              <Button disabled={busy} onClick={() => void secureBoot.generateKey()}>Create key</Button>
-            </Inline>
+              <ExternalLink href={RS_KEY_DOCS.signingKeys}>About signing keys</ExternalLink>
+            </p>
+            <Button disabled={busy} onClick={() => void secureBoot.generateKey()}>Create key</Button>
           </>
         ) : (
           <KeyInput action="Import key" busy={busy} onSubmit={secureBoot.importKey} />
         )}
-      </Stack>
+      </div>
     );
   }
 
   return (
-    <Stack gap="md" align="start">
+    <div className="stack">
       {!backedUp && (
-        <Alert tone="warning" title="Download the key">
+        <Notice tone="warning" title="Download the key">
           The key is only in this tab. If you lose it after Secure Boot is on, you cannot update the device.
-        </Alert>
+        </Notice>
       )}
-      <DescriptionList
-        items={[{ term: "Key fingerprint", description: <Code copyable>{key.fingerprint}</Code> }]}
-      />
-      <Inline gap="sm">
-        <Button variant={backedUp ? "secondary" : "primary"} startIcon={Download} onClick={secureBoot.downloadPem}>
-          Download PEM
-        </Button>
-        <Button variant="secondary" startIcon={Download} onClick={secureBoot.downloadMnemonic}>Download 24 words</Button>
+      <Facts items={[{ term: "Key fingerprint", value: <Copyable value={key.fingerprint} name="the key fingerprint" /> }]} />
+      <div className="actions">
+        <Button kind={backedUp ? "plain" : "primary"} icon={Download} onClick={secureBoot.downloadPem}>Download PEM</Button>
+        <Button kind="plain" icon={Download} onClick={secureBoot.downloadMnemonic}>Download 24 words</Button>
         <ConfirmDialog
-          tone="danger"
-          trigger={<Button variant="ghost" disabled={busy}>Remove key</Button>}
+          action="Remove key"
+          kind="minor"
+          disabled={busy}
           title="Remove the key from this tab?"
           description={backedUp
             ? "You can import it again from your copy."
             : "You did not download a copy. The key will be lost."}
-          confirmLabel="Remove key"
           onConfirm={secureBoot.removeKey}
         />
-      </Inline>
-      <Disclosure heading="Show the 24 words">
-        <Code copyable copyLabel="Copy the 24 words">{key.mnemonic}</Code>
-      </Disclosure>
-      <Disclosure heading="Check a copy of the key">
-        <KeyInput action="Check copy" variant="secondary" busy={busy} onSubmit={secureBoot.checkBackup} />
-      </Disclosure>
-    </Stack>
+      </div>
+      <div>
+        <Details heading="Show the 24 words"><Copyable value={key.mnemonic} name="the 24 words" /></Details>
+        <Details heading="Check a copy of the key">
+          <KeyInput action="Check copy" kind="plain" busy={busy} onSubmit={secureBoot.checkBackup} />
+        </Details>
+      </div>
+    </div>
   );
 }

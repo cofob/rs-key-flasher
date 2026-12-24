@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ThemeScript } from "@cofob2/design-system-react/static";
-import "@cofob2/design-system-css/index.css";
 import "./globals.css";
-import { AppProviders } from "./providers";
+import { DancingIsaac } from "./dancing-isaac";
+import { OldDomainNotice } from "./old-domain-notice";
+import { ThemeScript } from "./ui/theme";
 
 const title = "RS-Key Web Flasher";
 const description = "Install RS-Key firmware on an RP2350 device over USB with read-back verification.";
@@ -32,7 +32,11 @@ export default function RootLayout({
       <head>
         <ThemeScript />
       </head>
-      <body><AppProviders>{children}</AppProviders></body>
+      <body>
+        <OldDomainNotice />
+        {children}
+        <DancingIsaac />
+      </body>
     </html>
   );
 }
