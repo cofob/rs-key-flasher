@@ -17,7 +17,7 @@
     "GITHUB_OIDC_WORKFLOW_REF": "TheMaxMur/RS-Key/.github/workflows/preview-publish.yml@refs/heads/main",
     "RELEASE_ATTESTATION_MODE": "claims"
   },
-  // Add the "id" and "database_id" of the target account before the first deploy. See README.md.
+  // Add the "id" and "database_id" of the target account before the first deploy. See docs/deployment.md.
   "kv_namespaces": [
     { "binding": "GITHUB_CACHE" }
   ],
