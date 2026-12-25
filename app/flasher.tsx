@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ShieldCheck } from "lucide-react";
+import { demoUrl } from "../lib/demo";
 import { createReleaseAttestationLoader, RS_KEY_REPOSITORY_URL } from "../lib/release-attestation";
 import {
   firmwareAssets,
@@ -65,6 +66,7 @@ export function ReleaseCatalog({
   onReleaseChange,
   onPrereleasesChange,
 }: ReleaseCatalogProps) {
+  const demo = release && demoUrl("release", release.tag, firmwareAssets(release).map(({ variant }) => variant));
   return (
     <>
       <Select
@@ -81,6 +83,7 @@ export function ReleaseCatalog({
       {release && (
         <p className="note">
           <ExternalLink href={`${RS_KEY_REPOSITORY_URL}/releases/tag/${encodeURIComponent(release.tag)}`}>Release on GitHub</ExternalLink>
+          {demo && <ExternalLink href={demo}>Test it</ExternalLink>}
         </p>
       )}
     </>

@@ -1,6 +1,7 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { demoUrl } from "../../lib/demo";
 import { formatDateTime } from "../../lib/format";
 import type {
   PreviewBuild,
@@ -119,6 +120,7 @@ export function PreviewCatalog({
   onLoadHistory,
 }: PreviewCatalogProps) {
   const selectedPr = selected?.pullRequests[0];
+  const demo = selected && demoUrl("preview", selected.id, selected.assets.map(({ variant }) => variant));
   return (
     <>
       <form onSubmit={onSearch}>
@@ -219,6 +221,7 @@ export function PreviewCatalog({
             onValueChange={onCommit}
           />
           {historyCursor && <Button small kind="plain" loading={loading} onClick={onLoadHistory}>Load older commits</Button>}
+          {demo && <p className="note"><ExternalLink href={demo}>Test it</ExternalLink></p>}
         </>
       )}
     </>

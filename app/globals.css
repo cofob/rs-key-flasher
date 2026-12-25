@@ -186,6 +186,7 @@ body {
   text-underline-offset: 3px;
   text-decoration-color: var(--underline);
 }
+.note .link + .link { margin-left: 16px }
 .link:hover { color: var(--hover); text-decoration-color: currentColor }
 .link .icon { display: inline-block; width: .68em; height: .68em; margin-left: .3em; stroke-width: 2.4 }
 
