@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { ApiDocumentation } from "./swagger";
 
 export const metadata: Metadata = {
-  title: "RS-Key API documentation",
+  title: "API Docs",
   description: "Interactive OpenAPI documentation for the RS-Key Web Flasher API.",
 };
 
